@@ -45,6 +45,7 @@ void sanitize(XrSpaceVelocityFlags& flags, XrVector3f& linear, XrVector3f& angul
   }
 }
 void sanitize_views(XrViewState& state, std::uint32_t count, XrView* views) {
+  bool replaced = false;
   for (std::uint32_t i = 0; i < count; ++i) {
     auto flags = XrSpaceLocationFlags(state.viewStateFlags);
     sanitize(flags, views[i].pose);
@@ -53,6 +54,7 @@ void sanitize_views(XrViewState& state, std::uint32_t count, XrView* views) {
     if (!std::isfinite(f.angleLeft) || !std::isfinite(f.angleRight) || !std::isfinite(f.angleUp) ||
         !std::isfinite(f.angleDown) || f.angleLeft >= f.angleRight || f.angleDown >= f.angleUp) {
       note_sanitized("view field of view");
+      replaced = true;
       f = {-0.785398f, 0.785398f, 0.785398f, -0.785398f};
     }
   }
@@ -63,9 +65,10 @@ void sanitize_views(XrViewState& state, std::uint32_t count, XrView* views) {
     }
     // The host's live per-eye angles, for games whose screen-space stereo terms
     // hard-code a lens geometry (common/library/view_offset.h).
-    venture::library::view_offset::offer_located(
-        {views[0].fov.angleLeft, views[0].fov.angleRight, views[0].fov.angleUp, views[0].fov.angleDown},
-        {views[1].fov.angleLeft, views[1].fov.angleRight, views[1].fov.angleUp, views[1].fov.angleDown});
+    if (!replaced)
+      venture::library::view_offset::offer_located(
+          {views[0].fov.angleLeft, views[0].fov.angleRight, views[0].fov.angleUp, views[0].fov.angleDown},
+          {views[1].fov.angleLeft, views[1].fov.angleRight, views[1].fov.angleUp, views[1].fov.angleDown});
   }
 }
 std::optional<std::array<XrFovf, 2>> located_stereo_fov() {

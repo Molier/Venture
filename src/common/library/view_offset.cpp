@@ -16,6 +16,9 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegrees = kPi / 180.0;
+// A centre or shift that moves by less than this keeps the value in use: half
+// NDC, so 1.5 pixels across a 3000 pixel eye.
+constexpr double kCentreTolerance = 5e-4;
 
 // Bundled records: games whose screen-space stereo terms hard-code a lens
 // geometry, with the geometry and constant they assume. Verified entries
@@ -37,9 +40,8 @@ struct State {
   bool armed = false;
   Record record{};
   std::array<std::optional<Fov>, 2> located, remembered;
-  bool had_located = false;
-  bool warned_late_located = false;
   bool has_constants = false;
+  std::uint32_t changes = 0;  // times the constants moved after first use
   float cL = 0, cR = 0;  // shader space (half NDC)
   double delta = 0;      // term-B endpoint shift, kept in double for exact adds
   std::uint64_t patched = 0;
@@ -184,11 +186,11 @@ void offer_located(const Fov& left, const Fov& right) {
   if (!s.begun) return;
   s.located[0] = left;
   s.located[1] = right;
-  if (s.has_constants && !s.had_located && !s.warned_late_located) {
-    s.warned_late_located = true;
-    log::warn("view-offset", "located host angles arrived after the correction was fixed from remembered ones; modules already loaded keep the earlier values");
-  }
-  s.had_located = true;
+}
+
+bool armed() {
+  std::lock_guard lock(mutex());
+  return state().armed;
 }
 
 void offer_remembered(const Fov& left, const Fov& right) {
@@ -203,18 +205,24 @@ std::vector<std::uint32_t> rewrite(std::span<const std::uint32_t> code) {
   std::lock_guard lock(mutex());
   State& s = state();
   if (!s.armed || code.size() < 5) return {};
-  if (!s.has_constants) {
-    const auto k = compute(s);
-    if (!k) return {}; // no host angles yet; retry on the next module
+  const auto k = compute(s);
+  if (!k) return {}; // no host angles yet; retry on the next module
+  const bool moved = s.has_constants && (std::fabs(k->cL - s.cL) > kCentreTolerance ||
+                                         std::fabs(k->cR - s.cR) > kCentreTolerance ||
+                                         std::fabs(k->delta_d - s.delta) > kCentreTolerance);
+  if (!s.has_constants || moved) {
+    if (moved && ++s.changes <= 4)
+      log::warn("view-offset", "the host angles changed; modules already loaded keep the earlier values");
     s.cL = k->cL;
     s.cR = k->cR;
     s.delta = k->delta_d;
     s.has_constants = true;
     const auto deg = [](float r) { return r * float(180.0 / kPi); };
-    log::info("view-offset", "host angles ({}): left {:.1f}/{:.1f}/{:.1f}/{:.1f} right {:.1f}/{:.1f}/{:.1f}/{:.1f} deg -> centers {:.6f}/{:.6f} shader (NDC {:.6f}/{:.6f}), term-B shift {:+.6f}",
-              k->source == Source::located ? "located" : "remembered", deg(k->left.left), deg(k->left.right),
-              deg(k->left.up), deg(k->left.down), deg(k->right.left), deg(k->right.right), deg(k->right.up),
-              deg(k->right.down), s.cL, s.cR, 2 * s.cL, 2 * s.cR, s.delta);
+    if (s.changes <= 4)
+      log::info("view-offset", "host angles ({}): left {:.1f}/{:.1f}/{:.1f}/{:.1f} right {:.1f}/{:.1f}/{:.1f}/{:.1f} deg -> centers {:.6f}/{:.6f} shader (NDC {:.6f}/{:.6f}), term-B shift {:+.6f}",
+                k->source == Source::located ? "located" : "remembered", deg(k->left.left), deg(k->left.right),
+                deg(k->left.up), deg(k->left.down), deg(k->right.left), deg(k->right.right), deg(k->right.up),
+                deg(k->right.down), s.cL, s.cR, 2 * s.cL, 2 * s.cR, s.delta);
   }
   std::vector<std::uint32_t> w(code.begin(), code.end());
   const std::uint32_t bound = w[3];

@@ -46,9 +46,13 @@ struct Fov {
 
 // Process state. begin() reads VENTURE_VIEW_OFFSET and the bundled table; the
 // XR side offers the host's per-eye angles (located views win over remembered
-// ones); the Vulkan shader layer calls rewrite() for every guest module.
-// Everything is a no-op until begin() has armed a listed game.
+// ones); the Vulkan shader layer calls rewrite() for every guest module, which
+// uses the angles known at that moment. Angles offered later reach the modules
+// loaded after them. Everything is a no-op until begin() has armed a listed game.
 void begin(std::string_view package);
+// A listed game with the switch on: it needs the host's angles before it loads
+// shaders (xr/view_probe.h).
+bool armed();
 void offer_located(const Fov& left, const Fov& right);
 void offer_remembered(const Fov& left, const Fov& right);
 

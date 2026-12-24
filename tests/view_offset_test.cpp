@@ -1,6 +1,7 @@
 #include "common/library/view_offset.h"
 
 #include "common/environment.h"
+#include "view_offset_module.h"
 
 #include <doctest/doctest.h>
 
@@ -23,35 +24,7 @@ void set_env(const char* value) {
   venture::environment::refresh();
 }
 
-// A synthetic guest module carrying both mirrored terms plus decoys, in the
-// exact shapes the offline validation found in com.Survios.Midnight's modules.
-// IDs: 1 ext import, 2 float type, 3 int type, 4..7 the four constants,
-// 8 int zero, 9 the pass float, 10 term A FMix, 11 term B FMix,
-// 12..15 decoy constants, 16..17 decoy FMixes.
-std::vector<std::uint32_t> module() {
-  std::vector<std::uint32_t> w = {
-      0x07230203, 0x00010000, 0, 64, 0, // header: magic, version, generator, bound, schema
-      (2u << 16) | 17, 1,               // OpCapability Shader
-      (6u << 16) | 11, 1, 0x4c534c47, 0x6474732e, 0x3034352e, 0, // OpExtInstImport %1 "GLSL.std.450"
-      (3u << 16) | 14, 0, 1,            // OpMemoryModel Logical GLSL450
-      (3u << 16) | 22, 2, 32,           // OpTypeFloat %2 32
-      (4u << 16) | 21, 3, 32, 1,        // OpTypeInt %3 32 signed
-      (4u << 16) | 43, 2, 4, 0xbe052000, // OpConstant %4 -0.1300048828125
-      (4u << 16) | 43, 2, 5, 0x3e052000, // OpConstant %5 +0.1300048828125
-      (4u << 16) | 43, 2, 6, 0xbe5d2000, // OpConstant %6 -0.2159423828125
-      (4u << 16) | 43, 2, 7, 0xbde98000, // OpConstant %7 -0.114013671875
-      (4u << 16) | 43, 3, 8, 0,         // OpConstant %8 int 0
-      (4u << 16) | 111, 2, 9, 8,        // OpConvertSToF %9 %8 (the pass float)
-      (8u << 16) | 12, 2, 10, 1, 46, 4, 5, 9,  // term A: FMix(%4, %5, %9)
-      (8u << 16) | 12, 2, 11, 1, 46, 6, 7, 9,  // term B: FMix(%6, %7, %9)
-      (4u << 16) | 43, 2, 12, 0x3e052000, // decoy constant %12 +0.13 (own id)
-      (8u << 16) | 12, 2, 16, 1, 46, 12, 12, 9, // decoy: both +0.13, same id twice
-      (4u << 16) | 43, 2, 13, 0x3f000000, // decoy constant %13 +0.5
-      (4u << 16) | 43, 2, 14, 0x3e800000, // decoy constant %14 +0.25
-      (8u << 16) | 12, 2, 17, 1, 46, 13, 14, 9, // decoy: unrelated constants
-  };
-  return w;
-}
+using venture::test::view_offset_module;
 
 float as_float(std::uint32_t bits) { return std::bit_cast<float>(bits); }
 
@@ -94,7 +67,7 @@ TEST_CASE("view-offset: Quest 3 host angles are an exact no-op") {
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kQuest3L, kQuest3R);
-  const auto m = module();
+  const auto m = view_offset_module();
   CHECK(venture::library::view_offset::rewrite(m).empty());
 }
 
@@ -102,7 +75,7 @@ TEST_CASE("view-offset: Frame angles move both terms to the computed centers") {
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kFrameL, kFrameR);
-  const auto m = module();
+  const auto m = view_offset_module();
   const auto out = venture::library::view_offset::rewrite(m);
   REQUIRE(!out.empty());
   CHECK(diff_words(m, out) == 4);
@@ -120,7 +93,7 @@ TEST_CASE("view-offset: mirrored 59.2/50.3 mock angles") {
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kMockL, kMockR);
-  const auto m = module();
+  const auto m = view_offset_module();
   const auto out = venture::library::view_offset::rewrite(m);
   REQUIRE(!out.empty());
   CHECK(diff_words(m, out) == 4);
@@ -134,7 +107,7 @@ TEST_CASE("view-offset: symmetric host moves the center to the parallax-only pos
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kSym, kSym);
-  const auto m = module();
+  const auto m = view_offset_module();
   const auto out = venture::library::view_offset::rewrite(m);
   REQUIRE(!out.empty());
   CHECK(std::fabs(as_float(out[const_value_index(m, 4)]) - (-0.009424219f)) < 1e-6f);
@@ -144,7 +117,7 @@ TEST_CASE("view-offset: symmetric host moves the center to the parallax-only pos
 }
 
 TEST_CASE("view-offset: switch off changes nothing") {
-  const auto m = module();
+  const auto m = view_offset_module();
   for (const char* value : {"off", "0", "false"}) {
     set_env(value);
     venture::library::view_offset::begin("com.Survios.Midnight");
@@ -158,7 +131,7 @@ TEST_CASE("view-offset: a second use hidden in a result-less instruction blocks 
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kFrameL, kFrameR);
-  auto m = module();
+  auto m = view_offset_module();
   // OpStore (opcode 62) has no result id, so its operands sit at words 1-2.
   // It references the term-A constant %4 and the term-B endpoint %6 a second
   // time; the use guard must see those uses and leave both terms untouched
@@ -176,7 +149,7 @@ TEST_CASE("view-offset: an annotation literal colliding with an id does not bloc
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kFrameL, kFrameR);
-  auto m = module();
+  auto m = view_offset_module();
   // OpMemberDecorate (opcode 72, an annotation op) carries the literal 4,
   // which equals the term-A constant's id %4. Annotation words are not code
   // uses, so the patch must still happen (this literal collision appears in
@@ -194,14 +167,14 @@ TEST_CASE("view-offset: unlisted games are never touched") {
   set_env(nullptr);
   venture::library::view_offset::begin("com.example.unlisted");
   venture::library::view_offset::offer_located(kFrameL, kFrameR);
-  const auto m = module();
+  const auto m = view_offset_module();
   CHECK(venture::library::view_offset::rewrite(m).empty());
 }
 
 TEST_CASE("view-offset: no host angles yet defers; a later offer enables the correction") {
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
-  const auto m = module();
+  const auto m = view_offset_module();
   CHECK(venture::library::view_offset::rewrite(m).empty()); // no angles offered yet
   venture::library::view_offset::offer_located(kFrameL, kFrameR);
   CHECK(!venture::library::view_offset::rewrite(m).empty());
@@ -211,7 +184,7 @@ TEST_CASE("view-offset: remembered angles apply when no located ones exist, loca
   set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_remembered(kSym, kSym);
-  const auto m = module();
+  const auto m = view_offset_module();
   const auto out = venture::library::view_offset::rewrite(m);
   REQUIRE(!out.empty());
   CHECK(std::fabs(as_float(out[const_value_index(m, 4)]) - (-0.009424219f)) < 1e-6f); // symmetric values
@@ -235,4 +208,85 @@ TEST_CASE("view-offset: modules without the pattern are returned untouched") {
       (4u << 16) | 43, 2, 3, 0x3f000000,
   };
   CHECK(venture::library::view_offset::rewrite(plain).empty());
+}
+
+namespace {
+namespace vo = venture::library::view_offset;
+// What a module looks like when `l`/`r` are the only angles ever known.
+std::vector<std::uint32_t> corrected_for(vo::Fov l, vo::Fov r) {
+  vo::begin("com.Survios.Midnight");
+  vo::offer_located(l, r);
+  return vo::rewrite(view_offset_module());
+}
+} // namespace
+
+TEST_CASE("view-offset: stored angles equal to the located ones give the same module") {
+  set_env(nullptr);
+  const auto want = corrected_for(kFrameL, kFrameR);
+  vo::begin("com.Survios.Midnight");
+  vo::offer_remembered(kFrameL, kFrameR);
+  const auto m = view_offset_module();
+  CHECK(vo::rewrite(m) == want);
+  vo::offer_located(kFrameL, kFrameR);
+  CHECK(vo::rewrite(m) == want);
+}
+
+TEST_CASE("view-offset: located angles that differ from the stored ones reach later modules") {
+  set_env(nullptr);
+  const auto stored = corrected_for(kSym, kSym);
+  const auto host = corrected_for(kFrameL, kFrameR);
+  vo::begin("com.Survios.Midnight");
+  vo::offer_remembered(kSym, kSym);
+  const auto m = view_offset_module();
+  CHECK(vo::rewrite(m) == stored);
+  vo::offer_located(kFrameL, kFrameR); // they arrive late
+  CHECK(vo::rewrite(m) == host);
+}
+
+TEST_CASE("view-offset: with no stored angles, modules after the first located ones are corrected") {
+  set_env(nullptr);
+  const auto want = corrected_for(kFrameL, kFrameR);
+  vo::begin("com.Survios.Midnight");
+  const auto m = view_offset_module();
+  CHECK(vo::rewrite(m).empty());
+  vo::offer_located(kFrameL, kFrameR);
+  CHECK(vo::rewrite(m) == want);
+}
+
+TEST_CASE("view-offset: another headset's angles reach later modules") {
+  set_env(nullptr);
+  const auto frame = corrected_for(kFrameL, kFrameR);
+  const auto sym = corrected_for(kSym, kSym);
+  vo::begin("com.Survios.Midnight");
+  const auto m = view_offset_module();
+  vo::offer_located(kFrameL, kFrameR);
+  CHECK(vo::rewrite(m) == frame);
+  vo::offer_located(kSym, kSym);
+  CHECK(vo::rewrite(m) == sym);
+  vo::offer_located(kQuest3L, kQuest3R); // the geometry the game assumes
+  CHECK(vo::rewrite(m).empty());
+}
+
+TEST_CASE("view-offset: a change too small to see keeps the module identical") {
+  set_env(nullptr);
+  vo::begin("com.Survios.Midnight");
+  const auto m = view_offset_module();
+  vo::offer_located(kFrameL, kFrameR);
+  const auto first = vo::rewrite(m);
+  REQUIRE(!first.empty());
+  vo::offer_located(fov(-59.21f, 50.3f, 49.5f, -59.9f), kFrameR);
+  CHECK(vo::rewrite(m) == first);
+}
+
+TEST_CASE("view-offset: armed only for a listed game with the switch on") {
+  set_env(nullptr);
+  vo::begin("com.Survios.Midnight");
+  CHECK(vo::armed());
+  vo::begin("com.example.other");
+  CHECK(!vo::armed());
+  set_env("off");
+  vo::begin("com.Survios.Midnight");
+  CHECK(!vo::armed());
+  set_env(nullptr);
+  vo::begin("");
 }
