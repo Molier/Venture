@@ -1886,11 +1886,36 @@ XrResult m_xrLocateViews(XrSession, const XrViewLocateInfo *info, XrViewState *s
     for (auto &angle : degrees) angle *= 3.14159265358979f / 180;
     return degrees;
   }();
+  // VENTURE_MOCK_VIEW_FOV_AFTER=<route seconds>: until the route clock passes it (and before the
+  // timeline starts), report mock::host_fov instead of VENTURE_MOCK_VIEW_FOV, so signature-gated
+  // timelines navigate at the default angles and only what happens after the switch is measured at
+  // the env angles. Unset = today's behaviour. route_seconds reads input_origin/route_offset_s the
+  // same way the frame path already does (input_origin is written in m_xrSyncActions without the
+  // mutex; declaration order: input_origin/route_offset_s/route_seconds all precede this function).
+  static const std::optional<double> env_fov_after = []() -> std::optional<double> {
+    const char *text = venture::environment::getenv("VENTURE_MOCK_VIEW_FOV_AFTER");
+    if (!text || !*text) return std::nullopt;
+    char *end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (end == text || *end != '\0')
+      throw std::invalid_argument("VENTURE_MOCK_VIEW_FOV_AFTER must be route seconds");
+    return value;
+  }();
+  static std::atomic<bool> fov_switched{false};
+  std::optional<std::array<float, 4>> effective_env_fov = env_fov;
+  if (env_fov_after && env_fov) {
+    const auto now = venture::xr::native_now_ns();
+    if (!input_origin || route_seconds(now) <= *env_fov_after)
+      effective_env_fov = std::nullopt;
+    else if (!fov_switched.exchange(true))
+      std::cerr << "[mock-xr] view fov switched to VENTURE_MOCK_VIEW_FOV at route time "
+                << route_seconds(now) << " s\n";
+  }
   for (int eye = 0; eye < 2; ++eye) {
     views[eye].pose = venture::xr::compose(head, {{0, 0, 0, 1}, {eye ? 0.032f : -0.032f, 0, 0}});
-    auto f = script.view_fov.value_or(env_fov.value_or(
+    auto f = script.view_fov.value_or(effective_env_fov.value_or(
         std::array{mock::host_fov[0], mock::host_fov[1], mock::host_fov[2], mock::host_fov[3]}));
-    if (eye && !script.view_fov && env_fov) f = {-f[1], -f[0], f[2], f[3]};
+    if (eye && !script.view_fov && effective_env_fov) f = {-f[1], -f[0], f[2], f[3]};
     views[eye].fov = {f[0], f[1], f[2], f[3]};
   }
   state->viewStateFlags = script.active ? 15 : 0;
