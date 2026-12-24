@@ -436,9 +436,11 @@ bool unobserved() {
 }
 }
 bool inline_ops_enabled() {
-  static const bool enabled = unobserved() && !shutdown_trace::mutex_watch_enabled && [] {
+  static const bool enabled = [] {
     const auto* value = environment::getenv("VENTURE_JIT_INLINE_MUTEX");
-    return value && std::string_view(value) == "1";
+    const bool on = value && std::string_view(value) == "1" && unobserved() && !shutdown_trace::mutex_watch_enabled;
+    log::info("switch", "VENTURE_JIT_INLINE_MUTEX {}", on ? "on" : "off");
+    return on;
   }();
   return enabled;
 }
