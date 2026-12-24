@@ -368,7 +368,7 @@ void A64EmitX64::FinishCapture(const IR::LocationDescriptor& descriptor, CodePtr
         bool cold;
         if (!part_of(s.site, cold) || s.imm > 0xffff)
             return PortableStat("capture line 287");
-        add(s.site, cold, 8, 0, PortableRef{PortableRefKind::Svc, u16(s.imm), s.pc});
+        add(s.site, cold, 8, s.inline_op, PortableRef{PortableRefKind::Svc, u16(s.imm), s.pc});
     }
     for (const auto& f : capture.fastmem) {
         const auto location = ClassifyAddress(f.location, hot_begin, hot_end, cold_begin, cold_end, block);
@@ -441,6 +441,9 @@ std::optional<EmitX64::BlockDescriptor> A64EmitX64::InstallPortableBlock(const P
             const void* meta = conf.svc_lookup ? conf.svc_lookup(r.target.value, r.target.aux) : nullptr;
             if (!meta)
                 return PortableStat("install line 345"), std::nullopt;
+            // The block's emitted operation must be this function's, not only its call.
+            if (static_cast<s32>(InlineSvcFor(meta)) != r.addend)
+                return PortableStat("install inline operation"), std::nullopt;
             svc[i] = reinterpret_cast<u64>(meta);
         }
         if (r.target.kind == PortableRefKind::Symbol && (r.target.aux >= portable_symbols.size() || !portable_symbols[r.target.aux]))

@@ -428,6 +428,20 @@ void dispatch(GuestThread& thread, FunctionId id) {
   catch (const MemoryFault& fault) { deliver_memory_fault(thread, id, fault); }
   catch (const std::exception& error) { note_escape(error, id); throw; }
 }
+namespace {
+// Nothing observes HLE calls: census, profiler, startup, shutdown or API traces.
+bool unobserved() {
+  return !census_enabled && !profile::enabled && !startup_diagnostics::enabled &&
+      !shutdown_trace::enabled && !trace_gl && !trace_xr && !trace_audio;
+}
+}
+bool inline_ops_enabled() {
+  static const bool enabled = unobserved() && !shutdown_trace::mutex_watch_enabled && [] {
+    const auto* value = environment::getenv("VENTURE_JIT_INLINE_MUTEX");
+    return value && std::string_view(value) == "1";
+  }();
+  return enabled;
+}
 bool dispatch_in_jit(GuestThread& thread, FunctionId id) {
   const auto& f = function(id);
   if (f.execution == Execution::RunLoop) return false;

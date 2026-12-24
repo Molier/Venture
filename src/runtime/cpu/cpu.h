@@ -60,7 +60,9 @@ struct CpuProfileSnapshot {
 class Cpu {
  public:
   virtual ~Cpu() = default;
-  void bind_thread(GuestThread& thread) { hle_thread_ = &thread; }
+  virtual void bind_thread(GuestThread& thread) { hle_thread_ = &thread; }
+  // HLE calls completed by emitted code, without a host call (owner thread only).
+  virtual std::uint64_t inline_calls() const { return 0; }
   void rethrow_hle_exception();
 
   // Runs guest code from the current PC until one of the CpuExit conditions.

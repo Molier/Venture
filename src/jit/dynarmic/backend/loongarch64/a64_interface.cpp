@@ -257,6 +257,13 @@ void Jit::ClearExclusiveState() {
     impl->ClearExclusiveState();
 }
 
+// This backend emits no inline supervisor calls (UserConfig::svc_inline).
+void Jit::SetInlineSvcThread(std::uint32_t) {}
+
+std::uint64_t Jit::InlineSvcCount() const {
+    return 0;
+}
+
 bool Jit::IsExecuting() const {
     return impl->IsExecuting();
 }

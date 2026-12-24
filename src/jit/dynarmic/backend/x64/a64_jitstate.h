@@ -55,6 +55,10 @@ struct A64JitState {
     // Exclusive state
     u8 exclusive_state = 0;
     u32 rsb_ptr = 0;
+    // Venture: UserConfig::svc_inline. In the state so that portable blocks
+    // embed neither; one cache line with halt_reason and exclusive_state.
+    u32 inline_svc_thread = 0;
+    u64 inline_svc_count = 0;
     std::array<u64, RSB_SIZE> rsb_location_descriptors;
     std::array<u64, RSB_SIZE> rsb_codeptrs;
     // Host return stack (UserConfig::host_return_stack), growing down in

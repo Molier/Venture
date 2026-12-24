@@ -2073,6 +2073,106 @@ void A64EmitX64::EmitA64SetPC(A64EmitContext& ctx, IR::Inst* inst) {
         EmitCallEdge(ctx, 0, 4, true);
 }
 
+A64::InlineSvc A64EmitX64::InlineSvcFor(const void* metadata) const {
+    // Emitted code addresses guest memory directly and leaves a fault to the call.
+    if (!metadata || !conf.svc_inline || conf.fastmem_pointer != std::uintptr_t{0} || conf.fastmem_address_space_bits != 64 ||
+        !exception_handler.SupportsFastmem())
+        return A64::InlineSvc::None;
+    return conf.svc_inline(metadata);
+}
+
+// The caller has made a host call's registers available. Only RAX, RCX, RDX, R8
+// and R9 are used: caller-saved in both ABIs and never an A64 cached register.
+// No guest register changes before the operation is complete, so every exit to
+// `call` repeats it from the start.
+void A64EmitX64::EmitInlineMutex(A64EmitContext& ctx, IR::Inst* inst, A64::InlineSvc op, std::function<void()> call) {
+    constexpr u32 held_mask = 3, type_mask = 3u << 14, recursive = 1u << 14, invalid = type_mask;
+    constexpr u32 word_bytes = 12;  // state, owner, depth
+    const auto state_field = [&](size_t offset) { return code.dword[code.ABI_JIT_PTR + offset]; };
+    const auto cached = code.A64CachedRegister(0);
+    const Xbyak::Reg64 mutex = cached.value_or(r9);
+    const auto state = dword[mutex], owner = dword[mutex + 4], depth = dword[mutex + 8];
+    const Xbyak::Reg32 me = ecx, value = eax, scratch = r8d;
+    const SharedLabel slow = ctx.GenSharedLabel(), held = ctx.GenSharedLabel(), done = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+    // Every instruction that touches guest memory; a fault in one goes to `call`.
+    std::vector<u64> accesses;
+    const auto guest = [&] { accesses.push_back(std::bit_cast<u64>(code.getCurr())); };
+
+    code.cmp(state_field(offsetof(A64JitState, halt_reason)), 0);
+    code.jne(*slow, code.T_NEAR);
+    code.mov(me, state_field(offsetof(A64JitState, inline_svc_thread)));
+    code.test(me, me);
+    code.jz(*slow, code.T_NEAR);
+    if (!cached)
+        code.mov(mutex, qword[code.ABI_JIT_PTR + offsetof(A64JitState, reg)]);
+    code.test(mutex, mutex);
+    code.jz(*slow, code.T_NEAR);
+    code.test(mutex.cvt8(), 3);
+    code.jnz(*slow, code.T_NEAR);
+    // All of it on one page: no access after the exchange can fault when the first did not.
+    code.mov(scratch, mutex.cvt32());
+    code.and_(scratch, 0xfff);
+    code.cmp(scratch, 0x1000 - word_bytes);
+    code.ja(*slow, code.T_NEAR);
+    guest();
+    code.mov(value, state);
+
+    ASSERT(op == A64::InlineSvc::MutexLock);
+    code.test(value.cvt8(), held_mask);
+    code.jnz(*held, code.T_NEAR);
+    code.mov(scratch, value);
+    code.and_(scratch, type_mask);
+    code.cmp(scratch, invalid);
+    code.je(*slow, code.T_NEAR);
+    code.lea(scratch, ptr[rax + 1]);
+    guest();
+    code.lock();
+    code.cmpxchg(state, scratch);
+    code.jne(*slow, code.T_NEAR);
+    guest();
+    code.mov(owner, me);
+    guest();
+    code.mov(depth, 1);
+
+    code.L(*done);
+    if (cached)
+        code.xor_(mutex.cvt32(), mutex.cvt32());
+    else
+        code.mov(qword[code.ABI_JIT_PTR + offsetof(A64JitState, reg)], 0);
+    code.inc(qword[code.ABI_JIT_PTR + offsetof(A64JitState, inline_svc_count)]);
+    code.L(*end);
+
+    const auto marker = std::make_tuple(ctx.Location(), inst->GetName());
+    ctx.deferred_emits.emplace_back([=, this]() mutable {
+        const auto guest = [&] { accesses.push_back(std::bit_cast<u64>(code.getCurr())); };
+        // Held: only the owner of a recursive mutex goes on. No other thread
+        // writes the owner's id, so a match is stable.
+        code.L(*held);
+        code.and_(value, type_mask);
+        code.cmp(value, recursive);
+        code.jne(*slow, code.T_NEAR);
+        guest();
+        code.cmp(owner, me);
+        code.jne(*slow, code.T_NEAR);
+        guest();
+        code.cmp(depth, 0xffffffff);
+        code.je(*slow, code.T_NEAR);
+        guest();
+        code.inc(depth);
+        code.jmp(*done, code.T_NEAR);
+
+        // The fault handler enters as if by a call: drop its return address.
+        const auto fault = std::bit_cast<u64>(code.getCurr());
+        code.add(rsp, 8);
+        code.L(*slow);
+        call();
+        code.jmp(*end, code.T_NEAR);
+        // Not a fastmem access to give up on: the block stays as it is.
+        for (const u64 location : accesses)
+            EmplaceFastmemPatch(location, FastmemPatchInfo{fault, fault, marker, false});
+    });
+}
+
 void A64EmitX64::EmitA64CallSupervisor(A64EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.HostCall(code, nullptr);
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -2083,7 +2183,8 @@ void A64EmitX64::EmitA64CallSupervisor(A64EmitContext& ctx, IR::Inst* inst) {
     const bool fast_svc = transfer_fp || guest_fp || (conf.svc_fast && imm == *conf.svc_fast);
     if (transfer_fp) code.SwitchMxcsrOnExit();
     const auto known = fast_svc && conf.svc_lookup ? conf.svc_lookup(ctx.Location().PC(), imm) : nullptr;
-    if (known) {
+    const auto inline_op = InlineSvcFor(known);
+    const auto call_known = [this, imm, known, inline_op, pc = ctx.Location().PC()] {
         Devirtualize<&A64::UserCallbacks::CallSVCFastKnown>(conf.callbacks).EmitCall(code, [&](RegList param) {
             code.mov(param[0], imm);
             if (active_capture) {
@@ -2091,13 +2192,18 @@ void A64EmitX64::EmitA64CallSupervisor(A64EmitContext& ctx, IR::Inst* inst) {
                 const int idx = param[1].getIdx();
                 code.db(0x48 | (idx >> 3));
                 code.db(0xB8 | (idx & 7));
-                active_capture->svcs.push_back({size_t(code.getCurr<const u8*>() - code.getCode()), ctx.Location().PC(), imm});
+                active_capture->svcs.push_back({size_t(code.getCurr<const u8*>() - code.getCode()), pc, imm, static_cast<u8>(inline_op)});
                 code.dq(reinterpret_cast<u64>(known));
             } else {
                 code.mov(param[1], reinterpret_cast<u64>(known));
             }
             code.mov(param[2], code.ABI_JIT_PTR);
         });
+    };
+    if (inline_op != A64::InlineSvc::None) {
+        EmitInlineMutex(ctx, inst, inline_op, call_known);
+    } else if (known) {
+        call_known();
     } else if (fast_svc) {
         Devirtualize<&A64::UserCallbacks::CallSVCFast>(conf.callbacks).EmitCall(code, [&](RegList param) {
             code.mov(param[0], imm);
