@@ -44,6 +44,7 @@
 #include "xr/panel_window.h"
 #include "xr/vulkan_layers.h"
 #include "xr/session.h"
+#include "xr/view_probe.h"
 #include "android/choreographer.h"
 #include "audio/audio.h"
 #include "java/natives/display_bridge.h"
@@ -497,6 +498,8 @@ void launch_android_app(const AppLaunchOptions& options) {
     log::info("launch", "Creating shared Vulkan device through {}", xr.runtime_name);
     auto& gpu = gfx::gpu_device();
     if (!gpu.device || !gpu.queue) throw std::runtime_error("Shared GPU initialization failed");
+    // Before guest code: a corrected game loads shaders ahead of its session.
+    xr::offer_startup_view_angles();
   } else log::info("launch", "Diagnostic: GPU creation deferred until guest graphics access");
   xr::set_display_observer([](std::int64_t period) {
     android::display_vsync(0, period);
