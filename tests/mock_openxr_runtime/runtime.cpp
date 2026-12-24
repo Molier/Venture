@@ -190,7 +190,9 @@ InputTimeline timeline;
 std::filesystem::path input_path;
 std::filesystem::file_time_type input_write_time;
 XrTime next_input_reload = 0;
-XrTime input_origin = 0;
+// Atomic: written in m_xrSyncActions without the mutex and read from the
+// lockless frame/locate paths (route_seconds, VENTURE_MOCK_VIEW_FOV_AFTER).
+std::atomic<XrTime> input_origin{0};
 // Route gates (input_timeline.h "wait"): xrSyncActions advances the timeline and
 // judges a held gate; xrEndFrame samples the eye-0 scene signature while one is
 // held. The route clock (timeline seconds minus holds) drives VENTURE_MOCK_UNPACED.
@@ -1890,8 +1892,9 @@ XrResult m_xrLocateViews(XrSession, const XrViewLocateInfo *info, XrViewState *s
   // timeline starts), report mock::host_fov instead of VENTURE_MOCK_VIEW_FOV, so signature-gated
   // timelines navigate at the default angles and only what happens after the switch is measured at
   // the env angles. Unset = today's behaviour. route_seconds reads input_origin/route_offset_s the
-  // same way the frame path already does (input_origin is written in m_xrSyncActions without the
-  // mutex; declaration order: input_origin/route_offset_s/route_seconds all precede this function).
+  // same way the frame path already does (both are atomic, so the lockless reads here and in the
+  // frame path are safe; declaration order: input_origin/route_offset_s/route_seconds all precede
+  // this function).
   static const std::optional<double> env_fov_after = []() -> std::optional<double> {
     const char *text = venture::environment::getenv("VENTURE_MOCK_VIEW_FOV_AFTER");
     if (!text || !*text) return std::nullopt;
