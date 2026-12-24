@@ -1,5 +1,6 @@
 #include "xr/display_memory.h"
 #include "common/log.h"
+#include "common/library/view_offset.h"
 #include "common/paths.h"
 #include "xr/display_timing.h"
 #include <cmath>
@@ -54,6 +55,10 @@ void recall_display_period(std::string_view runtime, std::string_view system) {
   } catch (const std::exception& e) {
     log::warn("xr", "Remembered host eye fields of view unreadable: {}", e.what());
   }
+  if (saved_fov)
+    venture::library::view_offset::offer_remembered(
+        {(*saved_fov)[0].angleLeft, (*saved_fov)[0].angleRight, (*saved_fov)[0].angleUp, (*saved_fov)[0].angleDown},
+        {(*saved_fov)[1].angleLeft, (*saved_fov)[1].angleRight, (*saved_fov)[1].angleUp, (*saved_fov)[1].angleDown});
   try {
     if (!fs::exists(file())) return;
     const auto& entry = field(paths::read_json(file()), host_key);

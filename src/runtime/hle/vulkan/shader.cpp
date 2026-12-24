@@ -11,6 +11,7 @@
 
 #include "internal.h"
 #include "common/log.h"
+#include "common/library/view_offset.h"
 #include "core/pipeline_stats.h"
 #include "core/wait.h"
 
@@ -298,6 +299,13 @@ VkResult VKAPI_CALL create_shader(VkDevice d,
       log::warn("vulkan", "Guest shaders declare storage-image formats that the host would follow from the bound "
                 "view, but this device lacks shaderStorageImageRead/WriteWithoutFormat: they stay as declared, and "
                 "views of another format give undefined results");
+    }
+    // Games whose screen-space stereo terms hard-code a lens geometry get their
+    // constant translated to the host's actual per-eye frustum (off unless the
+    // game is listed and VENTURE_VIEW_OFFSET is not "off").
+    if (auto fixed = venture::library::view_offset::rewrite(input); !fixed.empty()) {
+      code = std::move(fixed);
+      input = code;
     }
     if (code.empty()) return next(d, info, allocator, out);
     auto copy = *info;

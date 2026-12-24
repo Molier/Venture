@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "common/log.h"
+#include "common/library/view_offset.h"
 
 namespace venture::xr {
 // A Quest never hands an app NaN. A PC runtime may leave values the flags mark invalid undefined
@@ -56,8 +57,15 @@ void sanitize_views(XrViewState& state, std::uint32_t count, XrView* views) {
     }
   }
   if (count == 2) {
-    std::lock_guard lock(located_mutex);
-    located = std::array<XrFovf, 2>{views[0].fov, views[1].fov};
+    {
+      std::lock_guard lock(located_mutex);
+      located = std::array<XrFovf, 2>{views[0].fov, views[1].fov};
+    }
+    // The host's live per-eye angles, for games whose screen-space stereo terms
+    // hard-code a lens geometry (common/library/view_offset.h).
+    venture::library::view_offset::offer_located(
+        {views[0].fov.angleLeft, views[0].fov.angleRight, views[0].fov.angleUp, views[0].fov.angleDown},
+        {views[1].fov.angleLeft, views[1].fov.angleRight, views[1].fov.angleUp, views[1].fov.angleDown});
   }
 }
 std::optional<std::array<XrFovf, 2>> located_stereo_fov() {

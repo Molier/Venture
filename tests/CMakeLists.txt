@@ -22,6 +22,7 @@ add_executable(venture_tests
   download_retry_test.cpp
   stall_record_test.cpp
   environment_test.cpp
+  view_offset_test.cpp
   log_test.cpp
   dlc_test.cpp
   import_test.cpp
