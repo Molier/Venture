@@ -256,3 +256,13 @@ if(WIN32)
 else()
   target_compile_definitions(venture-runtime PRIVATE VENTURE_JAVA_PATH_SEPARATOR=58)
 endif()
+
+# VENTURE_FRAME_STATS (core/frame_stats.h). The wrappers live in the executable:
+# --wrap redirects every reference Venture's own objects make to these symbols.
+target_sources(venture_runtime PRIVATE core/frame_stats.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(venture-runtime PRIVATE core/frame_stats_wrap.cpp)
+  target_link_options(venture-runtime PRIVATE
+    LINKER:--wrap=madvise LINKER:--wrap=mprotect
+    LINKER:--wrap=xrWaitFrame LINKER:--wrap=xrBeginFrame LINKER:--wrap=xrEndFrame)
+endif()

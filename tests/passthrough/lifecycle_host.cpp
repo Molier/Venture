@@ -107,6 +107,7 @@ bool enabled() noexcept { return false; }
 void wait_ended(std::int32_t, Kind, std::uint64_t, std::int64_t, std::int64_t, std::int32_t) noexcept {}
 void frame_ended(std::int32_t, std::int64_t, std::int64_t) {}
 }
+namespace frame_stats { void frame(std::uint64_t) noexcept {} }
 // The first frame's check for injected modules is the runtime's (venture_common is not linked).
 namespace injected_modules { void log_loaded(bool) {} }
 namespace startup_diagnostics {

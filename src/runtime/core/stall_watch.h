@@ -44,6 +44,8 @@ class Op {
 // Both return the guest submission's id (1, 2, ...; 0 when none matches).
 std::uint64_t guest_submit(std::uint64_t queue, std::uint64_t fence, bool deferred) noexcept;
 std::uint64_t native_submit(std::uint64_t queue, std::uint64_t fence) noexcept;
+// Guest submit calls so far (guest_submit calls; frame statistics).
+std::uint64_t guest_submits() noexcept;
 // A status check (vkGetFenceStatus, or a wait that timed out) found `fence`
 // unsignalled, or signalled. Repeated checks of one fence by one thread cost a
 // compare and an add; only a new fence reads the clock.

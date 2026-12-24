@@ -34,6 +34,7 @@
 #include "core/process.h"
 #include "core/signals.h"
 #include "core/stall_watch.h"
+#include "core/frame_stats.h"
 #include "core/startup_stack.h"
 #include "core/thread.h"
 #include "core/thread_runtime.h"
@@ -2266,7 +2267,22 @@ static VkResult VKAPI_CALL dispatch_submit2(VkQueue queue, std::uint32_t count, 
   facade_dispatch = false;
   return result;
 }
+// VENTURE_FRAME_STATS: one guest submit call that waits on a binary semaphore.
+static void note_binary_wait(std::uint32_t count, const VkSubmitInfo* submits) {
+  for (std::uint32_t i = 0; submits && i < count; ++i)
+    for (std::uint32_t j = 0; j < submits[i].waitSemaphoreCount; ++j)
+      if (frame_stats::binary_semaphore(sync_trace::handle(submits[i].pWaitSemaphores[j])))
+        return frame_stats::count_binary_wait_submit();
+}
+static void note_binary_wait(std::uint32_t count, const VkSubmitInfo2* submits) {
+  for (std::uint32_t i = 0; submits && i < count; ++i)
+    for (std::uint32_t j = 0; j < submits[i].waitSemaphoreInfoCount; ++j)
+      if (frame_stats::binary_semaphore(sync_trace::handle(submits[i].pWaitSemaphoreInfos[j].semaphore)))
+        return frame_stats::count_binary_wait_submit();
+}
 VkResult VKAPI_CALL queue_submit(VkQueue queue, std::uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+  const frame_stats::SubmitScope timed(!facade_dispatch);
+  if (timed) note_binary_wait(count, submits);
   if (!facade_dispatch) guest_submitting_layouts(count, submits);
   // The dispatcher's issue of facade work was filtered when the game submitted
   // it; filtering again would see that signal as a repeat and drop it.
@@ -2288,6 +2304,8 @@ VkResult VKAPI_CALL queue_submit(VkQueue queue, std::uint32_t count, const VkSub
   return r;
 }
 VkResult VKAPI_CALL queue_submit2(VkQueue queue, std::uint32_t count, const VkSubmitInfo2* submits, VkFence fence) {
+  const frame_stats::SubmitScope timed(!facade_dispatch);
+  if (timed) note_binary_wait(count, submits);
   if (!facade_dispatch) guest_submitting_layouts(count, submits);
   // The dispatcher's issue of facade work was filtered when the game submitted
   // it; filtering again would see that signal as a repeat and drop it.
@@ -2340,11 +2358,12 @@ VkResult VKAPI_CALL create_semaphore(VkDevice device, const VkSemaphoreCreateInf
     const VkAllocationCallbacks* allocator, VkSemaphore* out) {
   auto result = next_device<PFN_vkCreateSemaphore>(device, "vkCreateSemaphore")(device, info, allocator, out);
   if (result != VK_SUCCESS) return result;
+  bool timeline = false;
+  for (auto* node = static_cast<const VkBaseInStructure*>(info->pNext); node; node = node->pNext)
+    if (node->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)
+      timeline = reinterpret_cast<const VkSemaphoreTypeCreateInfo*>(node)->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE;
+  frame_stats::semaphore_created(sync_trace::handle(*out), timeline);
   if (auto dispatcher = deferred_device(device)) {
-    bool timeline = false;
-    for (auto* node = static_cast<const VkBaseInStructure*>(info->pNext); node; node = node->pNext)
-      if (node->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO)
-        timeline = reinterpret_cast<const VkSemaphoreTypeCreateInfo*>(node)->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE;
     try { dispatcher->add_semaphore(*out, timeline); }
     catch (...) {
       next_device<PFN_vkDestroySemaphore>(device, "vkDestroySemaphore")(device, *out, allocator);
@@ -2355,6 +2374,7 @@ VkResult VKAPI_CALL create_semaphore(VkDevice device, const VkSemaphoreCreateInf
   return result;
 }
 void VKAPI_CALL destroy_semaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks* allocator) {
+  frame_stats::semaphore_destroyed(sync_trace::handle(semaphore));
   if (auto dispatcher = deferred_device(device)) dispatcher->remove_semaphore(semaphore);
   next_device<PFN_vkDestroySemaphore>(device, "vkDestroySemaphore")(device, semaphore, allocator);
 }
@@ -2636,6 +2656,11 @@ PFN_vkVoidFunction override_proc(std::string_view name) {
     OVERRIDE(vkGetSemaphoreCounterValue, semaphore_value);
     OVERRIDE(vkSignalSemaphore, signal_semaphore);
     OVERRIDE(vkDeviceWaitIdle, device_wait_idle);
+  }
+  // Frame statistics need each semaphore's type (binary waits per submit).
+  if (frame_stats::enabled()) {
+    OVERRIDE(vkCreateSemaphore, create_semaphore);
+    OVERRIDE(vkDestroySemaphore, destroy_semaphore);
   }
   OVERRIDE(vkAllocateCommandBuffers, allocate_commands);
   OVERRIDE(vkFreeCommandBuffers, free_commands);

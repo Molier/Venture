@@ -199,6 +199,7 @@ std::uint64_t guest_submit(std::uint64_t queue, std::uint64_t fence, bool deferr
   }
   return id;
 }
+std::uint64_t guest_submits() noexcept { return submissions.load(relaxed); }
 std::uint64_t native_submit(std::uint64_t /*native queue*/, std::uint64_t fence) noexcept {
   if (!fence) return 0;
   auto& e = fence_entry(fence);

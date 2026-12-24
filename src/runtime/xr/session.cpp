@@ -18,6 +18,7 @@
 #include "core/session_timeline.h"
 #include "core/capture.h"
 #include "core/frame_path.h"
+#include "core/frame_stats.h"
 #include "core/thread.h"
 #include "core/wait.h"
 #include "gfx/gpu_device.h"
@@ -1270,6 +1271,7 @@ XrResult Session::end(const XrFrameEndInfo *info, std::shared_ptr<const void> ow
         }
     }
     vulkan::timing_end_frame(info->displayTime, guest_swap_interval, display_timing.rate());
+    frame_stats::frame(frame_index);
     if (frame_index == 1) {
       profile::mark("first_frame_submission");
       startup_diagnostics::arm();

@@ -111,6 +111,7 @@ add_library(venture_vrapi SHARED
   ${rt}/core/device_identity.cpp
   # The XR call trace marks each call for the stall finder (core/stall_watch.h).
   ${rt}/core/stall_watch.cpp ${rt}/core/thread_lifetime.cpp
+  ${rt}/core/frame_stats.cpp
   # No-op eye gaze and performance overlay, which are the PC runtime's.
   vrapi/xr_pc_only.cpp)
 # The 32-bit library converts the records that hold pointers (ILP32 layouts).
