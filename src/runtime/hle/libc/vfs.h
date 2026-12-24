@@ -30,12 +30,12 @@ inline std::mutex& handlers_mutex() {
   return value;
 }
 inline void add(HleLibrary& lib, const char* name, Handler handler, Execution execution = Execution::RunLoop,
-                TryHandler try_handler = nullptr) {
+                TryHandler try_handler = nullptr, InlineOp inline_op = InlineOp::None) {
   {
     std::lock_guard lock(handlers_mutex());
     handlers()[name] = handler;
   }
-  lib.add_function(name, make_thunk(lib.soname(), name, handler, nullptr, execution, try_handler));
+  lib.add_function(name, make_thunk(lib.soname(), name, handler, nullptr, execution, try_handler, inline_op));
 }
 #define VENTURE_LIBC_BIND(lib, name, fn) ::venture::hle::libc::add(lib, name, ::venture::hle::wrap<&fn>())
 inline std::int64_t result(std::int64_t value) {

@@ -1092,9 +1092,9 @@ void register_threads(HleLibrary& lib) {
   B("pthread_attr_getinheritsched", attr_getinherit);
   B("pthread_mutex_init", mutex_init);
   B("pthread_mutex_destroy", mutex_destroy);
-  add(lib, "pthread_mutex_lock", wrap<&mutex_lock>(), Execution::InJit, try_mutex_lock);
+  add(lib, "pthread_mutex_lock", wrap<&mutex_lock>(), Execution::InJit, try_mutex_lock, InlineOp::MutexLock);
   add(lib, "pthread_mutex_trylock", wrap<&mutex_try>(), Execution::InJit);
-  add(lib, "pthread_mutex_unlock", wrap<&mutex_unlock>(), Execution::InJit, try_mutex_unlock);
+  add(lib, "pthread_mutex_unlock", wrap<&mutex_unlock>(), Execution::InJit, try_mutex_unlock, InlineOp::MutexUnlock);
   B("pthread_mutex_timedlock", mutex_timed);
   B("pthread_mutex_clocklock", mutex_clock);
   B("pthread_cond_init", cond_init);

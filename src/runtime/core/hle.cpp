@@ -206,7 +206,8 @@ std::uint32_t svc_for(Execution execution) {
   return kSvcHleCall;
 }
 FunctionId add(Registry& r, std::string_view library, std::string_view name, Handler handler, void* user,
-               Execution execution = Execution::RunLoop, TryHandler try_handler = nullptr) {
+               Execution execution = Execution::RunLoop, TryHandler try_handler = nullptr,
+               InlineOp inline_op = InlineOp::None) {
   if (!handler || r.next == capacity) throw std::runtime_error("invalid or exhausted HLE registration");
   auto id = r.next;
   if (census_enabled) (void)census();
@@ -231,6 +232,7 @@ FunctionId add(Registry& r, std::string_view library, std::string_view name, Han
   record_unwind_stub(info->thunk, std::uint32_t(code.instructions().size_bytes()), GuestStub::hle_call, condition_wait ? 1 : 0);
   info->execution = execution;
   info->try_handler = try_handler;
+  info->inline_op = inline_op;
   info->id = id;
   if (census_enabled && timing_requested && timed_api(library, name)) {
     census().originals[id] = {info->handler, info->try_handler, library == "libopenxr_loader.so" && name == "xrEndFrame"};
@@ -244,8 +246,8 @@ FunctionId add(Registry& r, std::string_view library, std::string_view name, Han
   return id;
 }
 }
-FunctionId register_function(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler) {
-  auto& r = registry(); std::lock_guard lock(r.mutex); return add(r, library, name, handler, user, execution, try_handler);
+FunctionId register_function(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler, InlineOp inline_op) {
+  auto& r = registry(); std::lock_guard lock(r.mutex); return add(r, library, name, handler, user, execution, try_handler, inline_op);
 }
 const FunctionInfo& function(FunctionId id) {
   if (id >= capacity) throw std::runtime_error("invalid HLE function id");
@@ -309,8 +311,8 @@ std::vector<FunctionInfo> registered_functions() {
 std::uint64_t registered_functions_generation() noexcept {
   return registry().generation.load(std::memory_order_acquire);
 }
-GuestAddr make_thunk(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler) {
-  return thunk_address(register_function(library, name, handler, user, execution, try_handler));
+GuestAddr make_thunk(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler, InlineOp inline_op) {
+  return thunk_address(register_function(library, name, handler, user, execution, try_handler, inline_op));
 }
 GuestAddr code_stub(std::span<const std::uint32_t> instructions, std::string_view) {
   auto& r = registry(); std::lock_guard lock(r.mutex); return emit(r, instructions);

@@ -94,6 +94,11 @@ struct GuestFpScope {
   GuestFpScope& operator=(const GuestFpScope&) = delete;
 };
 
+// Calls the A64 JIT may emit in place of the host call (cpu/dynarmic_backend.cpp).
+// The emitted code completes what the try_handler would complete and otherwise
+// makes the ordinary call with the guest state untouched.
+enum class InlineOp : std::uint8_t { None, MutexLock, MutexUnlock };
+
 struct FunctionInfo {
   Handler handler = nullptr;
   void* user = nullptr;          // e.g. the host function pointer for generated GL/VK thunks
@@ -103,6 +108,7 @@ struct FunctionInfo {
   const a32::Descriptor* a32 = nullptr; // per-(library,symbol), appended for aggregate compatibility
   Execution execution = Execution::RunLoop;
   TryHandler try_handler = nullptr;
+  InlineOp inline_op = InlineOp::None;
   FunctionId id = 0;            // immutable after registry publication
 };
 
@@ -110,7 +116,7 @@ struct FunctionInfo {
 // lazily in executable guest memory.
 FunctionId register_function(std::string_view library, std::string_view name, Handler handler,
                              void* user = nullptr, Execution execution = Execution::RunLoop,
-                             TryHandler try_handler = nullptr);
+                             TryHandler try_handler = nullptr, InlineOp inline_op = InlineOp::None);
 const FunctionInfo& function(FunctionId id);
 GuestAddr thunk_address(FunctionId id);
 
@@ -118,7 +124,7 @@ GuestAddr thunk_address(FunctionId id);
 // results, JNIEnv tables, ...). Returns the thunk address.
 GuestAddr make_thunk(std::string_view library, std::string_view name, Handler handler,
                      void* user = nullptr, Execution execution = Execution::RunLoop,
-                     TryHandler try_handler = nullptr);
+                     TryHandler try_handler = nullptr, InlineOp inline_op = InlineOp::None);
 
 // Address of the `svc #0x5151` trampoline used as LR for host->guest calls.
 GuestAddr return_to_host_trampoline();
