@@ -183,6 +183,20 @@ HostAddedVulkanLayers leave_out_host_added_vulkan_layers(VkInstanceCreateInfo& i
               "enables those layers in {} too", live_text, what);
   return plan;
 }
+bool request_driver_submit_thread(const std::function<const char*(const char*)>& getenv,
+                                  const std::function<bool(const char*, const char*)>& set) {
+#ifdef _WIN32
+  (void)getenv;
+  (void)set;
+  return false;
+#else
+  const char* setting = getenv("VENTURE_VULKAN_SUBMIT_THREAD");
+  if (!setting || std::string_view(setting) != "1") return false;
+  // A value the player set for the driver itself is left alone, whatever it is.
+  if (getenv("MESA_VK_ENABLE_SUBMIT_THREAD")) return false;
+  return set("MESA_VK_ENABLE_SUBMIT_THREAD", "1");
+#endif
+}
 void configure_vulkan_layers_for_process() {
   static std::once_flag once;
   std::call_once(once, [] {
@@ -203,6 +217,9 @@ void configure_vulkan_layers_for_process() {
     for (const auto* layer : plan.disabled)
       for (const auto& [name, value] : layer->disable_environment) set_process_environment(name.c_str(), value.c_str());
     if (!plan.disabled.empty()) set_process_environment("VK_LOADER_LAYERS_DISABLE", plan.loader_disable.c_str());
+    if (request_driver_submit_thread([](const char* name) { return environment::getenv(name); },
+                                     [](const char* name, const char* value) { return set_process_environment(name, value); }))
+      log::info("vulkan", "Mesa drivers are asked to submit on their own thread (VENTURE_VULKAN_SUBMIT_THREAD=1)");
     environment::refresh();
     std::vector<const ImplicitVulkanLayer*> shown;
     for (const auto* layer : plan.disabled)
