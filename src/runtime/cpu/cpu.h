@@ -18,7 +18,7 @@
 
 namespace venture {
 class GuestThread;
-namespace hle { struct FunctionInfo; class Registers; }
+namespace hle { struct FunctionInfo; struct MemoryFault; class Registers; }
 
 struct Vec128 {
   std::uint64_t lo = 0;
@@ -150,6 +150,7 @@ class Cpu {
   // callback records them; the thread loop rethrows after leaving Run.
   bool dispatch_hle_in_jit();
   bool dispatch_hle_in_jit(const hle::FunctionInfo&, hle::Registers);
+  void raise_hle_fault(const hle::MemoryFault& fault);  // as if the called function had thrown it
   bool has_hle_exception() const { return bool(hle_exception_); }
  private:
   GuestThread* hle_thread_ = nullptr;

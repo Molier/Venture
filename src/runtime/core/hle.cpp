@@ -559,6 +559,7 @@ bool Cpu::dispatch_hle_in_jit(const hle::FunctionInfo& info, hle::Registers regi
   try { return hle::dispatch_registered_in_jit(*hle_thread_, info, registers); }
   catch (...) { hle_exception_ = std::current_exception(); return false; }
 }
+void Cpu::raise_hle_fault(const hle::MemoryFault& fault) { hle_exception_ = std::make_exception_ptr(fault); }
 void Cpu::rethrow_hle_exception() {
   if (!hle_exception_) return;
   auto exception = std::exchange(hle_exception_, {});

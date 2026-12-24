@@ -682,6 +682,13 @@ class DynarmicCpu final : public Cpu, private Dynarmic::A64::UserCallbacks {
   void CallSVCFastKnown(std::uint32_t immediate, const void* metadata, void* state) override {
     svc_ = immediate;
     auto& registers = *static_cast<jit_backend::A64State*>(state);
+    if (immediate > 0xffff) [[unlikely]] {  // a fault in an emitted operation: Dynarmic::A64::InlineSvcFault
+      svc_ = immediate & 0xffff;
+      raise_hle_fault({jit_->GetRegister(0) + (immediate >> 17 & 3) * 4, (immediate >> 19 & 1) != 0});
+      exit_ = CpuExit::HleException;
+      jit_->HaltExecution();
+      return;
+    }
     if (hle::GuestFpScope fp(immediate == kSvcHleCallFastGuestFp);
         dispatch_hle_in_jit(*static_cast<const hle::FunctionInfo*>(metadata), hle::Registers(jit_backend::registers(registers))))
       return;

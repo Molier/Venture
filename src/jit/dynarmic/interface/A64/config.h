@@ -91,9 +91,15 @@ enum class AtomicOp : std::uint8_t {
 /// X0 points at a lock word {u32 state, u32 owner, u32 depth}. state bits 0-1:
 /// 0 free, 1 held, 2 held with waiters; bits 14-15: 0 plain, 1 recursive,
 /// 2 error-checking, 3 invalid. The emitted code completes an operation that
-/// needs no waiting and no wake and returns 0 in X0; everything else, a fault
-/// included, makes the supervisor call with the guest state untouched.
+/// needs no waiting and no wake and returns 0 in X0; everything else makes the
+/// supervisor call with the guest state untouched. A fault on the lock word
+/// makes it with InlineSvcFault() added to the immediate: the callback must
+/// raise that fault, not touch the word itself.
 enum class InlineSvc : std::uint8_t { None, MutexLock, MutexUnlock };
+/// Above any 16-bit immediate: bit 16, the 32-bit word that faulted (17-18), a write (19).
+constexpr std::uint32_t InlineSvcFault(unsigned word, bool write) {
+    return 0x10000u | word << 17 | (write ? 0x80000u : 0u);
+}
 
 enum class InstructionCacheOperation {
     /// IC IVAU
