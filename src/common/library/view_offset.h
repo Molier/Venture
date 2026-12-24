@@ -17,7 +17,8 @@
 //
 // The correction is per game (a bundled record of the geometry and constant
 // the game assumes) and off unless the game is listed:
-//   VENTURE_VIEW_OFFSET = auto | off    (auto: listed games only; off: never)
+//   VENTURE_VIEW_OFFSET = auto | off | 0 | false   (auto: listed games only;
+//                                                   off/0/false: never)
 #pragma once
 #include <cstdint>
 #include <span>

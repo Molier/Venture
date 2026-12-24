@@ -144,12 +144,50 @@ TEST_CASE("view-offset: symmetric host moves the center to the parallax-only pos
 }
 
 TEST_CASE("view-offset: switch off changes nothing") {
-  set_env("off");
+  const auto m = module();
+  for (const char* value : {"off", "0", "false"}) {
+    set_env(value);
+    venture::library::view_offset::begin("com.Survios.Midnight");
+    venture::library::view_offset::offer_located(kFrameL, kFrameR);
+    CHECK(venture::library::view_offset::rewrite(m).empty());
+  }
+  set_env(nullptr);
+}
+
+TEST_CASE("view-offset: a second use hidden in a result-less instruction blocks the patch") {
+  set_env(nullptr);
   venture::library::view_offset::begin("com.Survios.Midnight");
   venture::library::view_offset::offer_located(kFrameL, kFrameR);
-  const auto m = module();
+  auto m = module();
+  // OpStore (opcode 62) has no result id, so its operands sit at words 1-2.
+  // It references the term-A constant %4 and the term-B endpoint %6 a second
+  // time; the use guard must see those uses and leave both terms untouched
+  // (counting operands from word 3 on would miss them and patch a shared
+  // constant).
+  const std::uint32_t extra[] = {
+      (3u << 16) | 62, 8, 4, // OpStore %8 %4
+      (3u << 16) | 62, 8, 6, // OpStore %8 %6
+  };
+  m.insert(m.end(), extra, extra + 6);
   CHECK(venture::library::view_offset::rewrite(m).empty());
+}
+
+TEST_CASE("view-offset: an annotation literal colliding with an id does not block the patch") {
   set_env(nullptr);
+  venture::library::view_offset::begin("com.Survios.Midnight");
+  venture::library::view_offset::offer_located(kFrameL, kFrameR);
+  auto m = module();
+  // OpMemberDecorate (opcode 72, an annotation op) carries the literal 4,
+  // which equals the term-A constant's id %4. Annotation words are not code
+  // uses, so the patch must still happen (this literal collision appears in
+  // 10 of the game's real modules).
+  const std::uint32_t extra[] = {
+      (5u << 16) | 72, 2, 0, 35, 4, // OpMemberDecorate %2 0 Offset 4
+  };
+  m.insert(m.end(), extra, extra + 5);
+  const auto out = venture::library::view_offset::rewrite(m);
+  REQUIRE(!out.empty());
+  CHECK(diff_words(m, out) == 4);
 }
 
 TEST_CASE("view-offset: unlisted games are never touched") {

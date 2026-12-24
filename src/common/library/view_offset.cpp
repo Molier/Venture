@@ -118,7 +118,9 @@ std::optional<Constants> compute(const State& s) {
 constexpr std::uint32_t kOpExtInst = 12, kOpConstant = 43;
 constexpr std::uint32_t kOpConvertSToF = 111, kOpConvertUToF = 112;
 constexpr std::uint32_t kFMix = 46; // GLSL.std.450
-// Debug/annotation opcodes whose operand words are not code uses.
+// Debug/annotation opcodes: their operand words are not code uses (a literal
+// there, e.g. an OpMemberDecorate Offset, can collide with an id), so they are
+// not counted at all.
 constexpr bool kSkipOp(std::uint32_t op) {
   switch (op) {
     case 5: case 6: case 7: case 8: case 10: case 11: case 14: case 15: case 16: case 17:
@@ -160,7 +162,10 @@ void begin(std::string_view package) {
   s.begun = true;
   const Record* r = find(package);
   const char* mode = venture::environment::getenv("VENTURE_VIEW_OFFSET");
-  const bool off = mode && std::string_view(mode) == "off";
+  // "off", "0" and "false" all disable, matching the codebase's switch style
+  // (e.g. VENTURE_VULKAN_ZERO_INIT_LOCALS in hle/vulkan/shader.cpp).
+  const bool off = mode && (std::string_view(mode) == "off" || std::string_view(mode) == "0" ||
+                            std::string_view(mode) == "false");
   if (!r) {
     if (mode && *mode)
       log::info("view-offset", "{}: VENTURE_VIEW_OFFSET={} but no bundled record; no correction", package, mode);
@@ -226,15 +231,22 @@ std::vector<std::uint32_t> rewrite(std::span<const std::uint32_t> code) {
     if (op == kOpConstant && count == 4) const_val[w[i + 2]] = w[i + 3];
     i += count;
   }
-  // Crude code-use count per id: operand words below the id bound in
-  // non-debug instructions, from operand position 3 on (an instruction's own
-  // result id at position 2 and result type at position 1 are not uses).
+  // Reference count per id over the instruction stream: every word below the
+  // id bound in every non-debug instruction, from word 1 on. Counting from
+  // word 1 (not word 3) is what makes the guard sound: result-less
+  // instructions (OpStore, OpCopyMemory, OpReturnValue, OpBranch, ...) keep
+  // their operands at words 1-2, and a use hidden there must still be seen.
+  // A matched constant's own OpConstant contributes exactly one counted word
+  // (its result id at word 2), so "referenced exactly once" is count == 2.
+  // Literal words that collide with an id only inflate the count, which skips
+  // the patch (the safe direction); a real code use can never be missed,
+  // because every id operand is stored as its id word.
   std::unordered_map<std::uint32_t, std::uint32_t> uses;
   for (std::size_t i = 5; i < w.size();) {
     const std::uint32_t count = w[i] >> 16, op = w[i] & 0xFFFF;
     if (count == 0 || i + count > w.size()) break;
     if (!kSkipOp(op))
-      for (std::size_t j = i + 3; j < i + count; ++j)
+      for (std::size_t j = i + 1; j < i + count; ++j)
         if (w[j] < bound) ++uses[w[j]];
     i += count;
   }
@@ -266,7 +278,7 @@ std::vector<std::uint32_t> rewrite(std::span<const std::uint32_t> code) {
             std::fabs(new_pos - std::bit_cast<float>(kPos13)) > kTolerance) {
           const Def* d1 = def(a1);
           const Def* d2 = def(a2);
-          if (d1 && d2 && d1->op == kOpConstant && d2->op == kOpConstant && use_count(a1) == 1 && use_count(a2) == 1) {
+          if (d1 && d2 && d1->op == kOpConstant && d2->op == kOpConstant && use_count(a1) == 2 && use_count(a2) == 2) {
             w[d1->index + 3] = std::bit_cast<std::uint32_t>(new_neg);
             w[d2->index + 3] = std::bit_cast<std::uint32_t>(new_pos);
             changed += 2;
@@ -280,7 +292,7 @@ std::vector<std::uint32_t> rewrite(std::span<const std::uint32_t> code) {
         if (std::fabs(s.delta) > kTolerance) {
           const Def* d1 = def(a1);
           const Def* d2 = def(a2);
-          if (d1 && d2 && d1->op == kOpConstant && d2->op == kOpConstant && use_count(a1) == 1 && use_count(a2) == 1) {
+          if (d1 && d2 && d1->op == kOpConstant && d2->op == kOpConstant && use_count(a1) == 2 && use_count(a2) == 2) {
             // double add, single rounding, as validated offline
             w[d1->index + 3] = std::bit_cast<std::uint32_t>(float(double(std::bit_cast<float>(v1)) + s.delta));
             w[d2->index + 3] = std::bit_cast<std::uint32_t>(float(double(std::bit_cast<float>(v2)) + s.delta));
