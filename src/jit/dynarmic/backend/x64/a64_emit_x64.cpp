@@ -2092,8 +2092,8 @@ void A64EmitX64::EmitInlineMutex(A64EmitContext& ctx, IR::Inst* inst, A64::Inlin
     const auto cached = code.A64CachedRegister(0);
     const Xbyak::Reg64 mutex = cached.value_or(r9);
     const auto state = dword[mutex], owner = dword[mutex + 4], depth = dword[mutex + 8];
-    const Xbyak::Reg32 me = ecx, value = eax, scratch = r8d;
-    const SharedLabel slow = ctx.GenSharedLabel(), held = ctx.GenSharedLabel(), done = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+    const Xbyak::Reg32 me = ecx, value = eax, scratch = r8d, next = edx;
+    const SharedLabel slow = ctx.GenSharedLabel(), held = ctx.GenSharedLabel(), restore = ctx.GenSharedLabel(), done = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
     // Every instruction that touches guest memory; a fault in one goes to `call`.
     std::vector<u64> accesses;
     const auto guest = [&] { accesses.push_back(std::bit_cast<u64>(code.getCurr())); };
@@ -2117,22 +2117,54 @@ void A64EmitX64::EmitInlineMutex(A64EmitContext& ctx, IR::Inst* inst, A64::Inlin
     guest();
     code.mov(value, state);
 
-    ASSERT(op == A64::InlineSvc::MutexLock);
+    const bool lock = op == A64::InlineSvc::MutexLock;
     code.test(value.cvt8(), held_mask);
-    code.jnz(*held, code.T_NEAR);
+    if (lock)
+        code.jnz(*held, code.T_NEAR);
+    else
+        code.jz(*slow, code.T_NEAR);
     code.mov(scratch, value);
     code.and_(scratch, type_mask);
     code.cmp(scratch, invalid);
     code.je(*slow, code.T_NEAR);
-    code.lea(scratch, ptr[rax + 1]);
-    guest();
-    code.lock();
-    code.cmpxchg(state, scratch);
-    code.jne(*slow, code.T_NEAR);
-    guest();
-    code.mov(owner, me);
-    guest();
-    code.mov(depth, 1);
+    if (lock) {
+        code.lea(next, ptr[rax + 1]);
+        guest();
+        code.lock();
+        code.cmpxchg(state, next);
+        code.jne(*slow, code.T_NEAR);
+        guest();
+        code.mov(owner, me);
+        guest();
+        code.mov(depth, 1);
+    } else {
+        const SharedLabel release = ctx.GenSharedLabel();
+        code.test(scratch, scratch);
+        code.jz(*release);
+        guest();
+        code.cmp(owner, me);
+        code.jne(*slow, code.T_NEAR);
+        code.cmp(scratch, recursive);
+        code.jne(*release);
+        guest();
+        code.cmp(depth, 1);
+        code.ja(*held, code.T_NEAR);
+        code.L(*release);
+        // A waiter is registered: the call wakes it.
+        code.test(value.cvt8(), 2);
+        code.jnz(*slow, code.T_NEAR);
+        // The owner goes before the release: a next owner's id must stay. A
+        // waiter arriving in between fails the exchange, and the call wakes it.
+        guest();
+        code.mov(scratch, owner);
+        guest();
+        code.mov(owner, 0);
+        code.lea(next, ptr[rax - 1]);
+        guest();
+        code.lock();
+        code.cmpxchg(state, next);
+        code.jne(*restore, code.T_NEAR);
+    }
 
     code.L(*done);
     if (cached)
@@ -2145,21 +2177,31 @@ void A64EmitX64::EmitInlineMutex(A64EmitContext& ctx, IR::Inst* inst, A64::Inlin
     const auto marker = std::make_tuple(ctx.Location(), inst->GetName());
     ctx.deferred_emits.emplace_back([=, this]() mutable {
         const auto guest = [&] { accesses.push_back(std::bit_cast<u64>(code.getCurr())); };
-        // Held: only the owner of a recursive mutex goes on. No other thread
-        // writes the owner's id, so a match is stable.
         code.L(*held);
-        code.and_(value, type_mask);
-        code.cmp(value, recursive);
-        code.jne(*slow, code.T_NEAR);
-        guest();
-        code.cmp(owner, me);
-        code.jne(*slow, code.T_NEAR);
-        guest();
-        code.cmp(depth, 0xffffffff);
-        code.je(*slow, code.T_NEAR);
-        guest();
-        code.inc(depth);
-        code.jmp(*done, code.T_NEAR);
+        if (lock) {
+            // Only the owner of a recursive mutex goes on. No other thread
+            // writes the owner's id, so a match is stable.
+            code.and_(value, type_mask);
+            code.cmp(value, recursive);
+            code.jne(*slow, code.T_NEAR);
+            guest();
+            code.cmp(owner, me);
+            code.jne(*slow, code.T_NEAR);
+            guest();
+            code.cmp(depth, 0xffffffff);
+            code.je(*slow, code.T_NEAR);
+            guest();
+            code.inc(depth);
+            code.jmp(*done, code.T_NEAR);
+        } else {
+            guest();
+            code.dec(depth);
+            code.jmp(*done, code.T_NEAR);
+            code.L(*restore);
+            guest();
+            code.mov(owner, scratch);
+            code.jmp(*slow, code.T_NEAR);
+        }
 
         // The fault handler enters as if by a call: drop its return address.
         const auto fault = std::bit_cast<u64>(code.getCurr());

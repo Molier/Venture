@@ -277,6 +277,7 @@ class DynarmicCpu final : public Cpu, private Dynarmic::A64::UserCallbacks {
       config.svc_inline = [](const void* metadata) {
         switch (static_cast<const hle::FunctionInfo*>(metadata)->inline_op) {
           case hle::InlineOp::MutexLock: return Dynarmic::A64::InlineSvc::MutexLock;
+          case hle::InlineOp::MutexUnlock: return Dynarmic::A64::InlineSvc::MutexUnlock;
           default: return Dynarmic::A64::InlineSvc::None;
         }
       };
