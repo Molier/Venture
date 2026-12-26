@@ -1,4 +1,5 @@
 #include "hle/openxr/controller_layer.h"
+#include "hle/openxr/input_recorder.h"
 #include "common/environment.h"
 #include "common/log.h"
 #include "core/wait.h"
@@ -1422,6 +1423,26 @@ void point_keyboard(XrSession session, XrTime now) {
       venture::xr::keyboard::tick("xr_core", session, L.host[haptic], L.hands[std::size_t(hand)]);
   }
 }
+// VENTURE_XR_INPUT_LOG: this sync's inputs, as the game reads them.
+void record_inputs(InputRecorder& recorder, XrSession session, XrTime now, bool focused) {
+  auto& L = layer();
+  std::array<InputRecorder::Hand, 2> hands;
+  for (std::size_t hand = 0; hand < 2; ++hand) {
+    const auto& in = L.inputs[hand];
+    auto& out = hands[hand];
+    out.active = in[aim_pose].active || in[grip_pose].active;
+    out.trigger = std::max(in[trigger].value, in[trigger_press].value);
+    out.squeeze = std::max(in[squeeze].value, in[squeeze_press].value);
+    out.stick = in[stick].vector;
+    unsigned bit = 1;
+    for (const auto input : {stick_click, stick_touch, primary, primary_touch, secondary, secondary_touch, menu,
+                             trigger_touch, thumbrest_touch}) {
+      if (in[input].value > 0.5f) out.buttons |= bit;
+      bit <<= 1;
+    }
+  }
+  recorder.record(session, now, focused, L.host[aim_pose], L.host[grip_pose], L.hands, hands);
+}
 XrResult xrSyncActions(XrSession session, const XrActionsSyncInfo* info) {
   xr_call_trace::Call trace("guest.xrSyncActions");
   return trace.finish([&]() -> XrResult {
@@ -1497,6 +1518,7 @@ XrResult xrSyncActions(XrSession session, const XrActionsSyncInfo* info) {
       shape_inputs(now);
     }
     else L.inputs = {};
+    if (auto* recorder = InputRecorder::get()) [[unlikely]] record_inputs(*recorder, session, now, result == XR_SUCCESS);
     if (venture::xr::keyboard::shown()) [[unlikely]] {
       if (result == XR_SUCCESS) point_keyboard(session, now);
       active.clear();
