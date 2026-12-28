@@ -28,6 +28,7 @@ add_library(venture_common STATIC
   library/display.cpp
   standalone.cpp
   library/eye_scale_db.cpp
+  library/view_offset.cpp
   library/import.cpp
   library/save_import.cpp
   library/mods.cpp

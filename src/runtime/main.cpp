@@ -6,6 +6,7 @@
 #include "xr/gamepads.h"
 #include "common/environment.h"
 #include "common/log.h"
+#include "common/library/view_offset.h"
 #include "common/paths.h"
 #include "common/launch_details.h"
 #include "core/process_image.h"
@@ -92,6 +93,9 @@ std::unique_ptr<venture::ovrplatform::Session> register_libraries(const std::fil
   venture::vulkan::register_library();
   // Before the game is told any eye size.
   venture::xr::eye_scale::begin(config.package);
+  // Before any shader module is created: games whose screen-space stereo terms
+  // hard-code a lens geometry get their constant translated to the host's frustum.
+  venture::library::view_offset::begin(config.package);
   venture::hle::openxr::register_library();
   venture::hle::vrapi::register_libraries();
   if (config.source == "steam") { venture::process_image::publish(); return {}; }
