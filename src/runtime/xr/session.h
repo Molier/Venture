@@ -50,7 +50,12 @@ struct Session {
   std::uint64_t completed_startup_frames = 0;  // empty host frames ended for abandoned guest frames
   bool profile_eye_seen = false;
   std::uint64_t end_errors = 0, last_report_frame = 0;
-  std::uint64_t deferred_begins = 0;  // guest Begins whose host Begin followed an in-flight End
+  std::uint64_t deferred_begins = 0;  // guest Begins whose host Begin the host waiter made
+  // VENTURE_XR_BEGIN_AHEAD=1: the guest's render thread goes on while the host
+  // paces its xrBeginFrame, which the host waiter makes; xrEndFrame and the
+  // next host wait follow it. A frame that needs longer than a refresh then
+  // uses the time the frame before left over.
+  bool begin_ahead = false;
   std::chrono::steady_clock::time_point last_report_time{};
   FrameHitches hitches;  // per periodic report window
   // The first submission's display time and clock, for the display clock rate.
@@ -178,6 +183,11 @@ struct Session {
   // borrows host swapchain and space handles. Destroying any host object first
   // calls this. The caller may hold the API state lock, never a queue lock.
   void finish_host_end();
+  // Waits until a host xrBeginFrame made ahead (begin_ahead) has returned; its
+  // result stays the frame's End's. A caller that takes a GPU queue lock over
+  // end() calls this first: that Begin needs the lock too. The caller holds
+  // no queue lock and no session mutex.
+  void finish_host_begin();
   // Records a lost session/instance result and releases every frame waiter.
   void lose(XrResult);
   void notify_frame_waiters();
@@ -197,6 +207,9 @@ private:
   // is busy.
   bool request_host_end(const XrFrameEndInfo& info, std::shared_ptr<const void> owned,
                         std::function<void()>& completed);
+  // Hands the waited frame's host xrBeginFrame to the idle host waiter; false
+  // if it is busy or the frame has no usable display period.
+  bool request_host_begin();
   bool host_wait_pending();
   // Blocks for the requested host wait; the caller holds no session mutex.
   // A cancelled take (loss, end, destroy) returns without a frame.

@@ -3,11 +3,13 @@
 #include "gfx/gpu_device.h"
 #include "xr/xr_images.h"
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <doctest/doctest.h>
 #include <functional>
 #include <map>
 #include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -78,22 +80,25 @@ public:
   std::vector<std::uint32_t> sampler_textures;
   XrResult update_sampler(std::span<const std::uint32_t> names, const xr::ImageDesc&,
                           const xr::SamplerOpenGLES& sampler) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     ++sampler_updates;
     last_sampler = sampler;
     sampler_textures.assign(names.begin(), names.end());
     return sampler_result;
   }
-  bool host_queue_locked = false;
+  // The thread that holds the external queue: only its own GL calls must not
+  // run under that lock; the host waiter may hold it beside them.
+  std::atomic<std::thread::id> host_queue_owner{};
+  bool host_queue_locked() const { return host_queue_owner == std::this_thread::get_id(); }
   bool external_queue_active() const override { return true; }
   bool lock_external_queue() override {
-    CHECK_FALSE(host_queue_locked);
-    host_queue_locked = true;
+    CHECK((host_queue_owner.load() == std::thread::id{}));
+    host_queue_owner = std::this_thread::get_id();
     return true;
   }
   void unlock_external_queue() override {
-    CHECK(host_queue_locked);
-    host_queue_locked = false;
+    CHECK(host_queue_locked());
+    host_queue_owner = std::thread::id{};
   }
   bool batch_enabled = false;
   unsigned batch_submits = 0;
@@ -221,7 +226,7 @@ public:
   std::map<const xr::StagedImage *, std::vector<Image>> staged_images;
   XrResult create_staging(const xr::ImageDesc &desc, std::span<const std::uint32_t> names,
                           std::span<xr::StagedImage> out) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     if (!staging) return XR_ERROR_FEATURE_UNSUPPORTED;
     if (XR_FAILED(staging_result)) return staging_result;
     REQUIRE(names.size() == out.size());
@@ -240,7 +245,7 @@ public:
     return XR_SUCCESS;
   }
   XrResult stage(std::uint32_t name, xr::StagedImage &slot, const xr::ImageDesc &desc) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     auto it = images.find(name);
     if (it == images.end() || !staged_images.contains(&slot) || slot.layers.size() != desc.layers)
       return XR_ERROR_HANDLE_INVALID;
@@ -265,7 +270,7 @@ public:
     return XR_SUCCESS;
   }
   void destroy_staging(std::span<xr::StagedImage> slots) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     for (auto &slot : slots) {
       auto it = staged_images.find(&slot);
       if (it == staged_images.end()) continue;
@@ -333,7 +338,7 @@ public:
     vk<PFN_vkFreeMemory>("vkFreeMemory")(gpu_.device, image.memory, nullptr);
   }
   XrResult create_ring(const xr::ImageDesc &desc, std::span<std::uint32_t> names) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     for (auto &name : names) {
       auto image = make_image(desc, true);
       name = next++;
@@ -342,7 +347,7 @@ public:
     return XR_SUCCESS;
   }
   void destroy_ring(std::span<const std::uint32_t> names) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     for (auto name : names) {
       auto it = images.find(name);
       if (it == images.end())
@@ -398,7 +403,7 @@ public:
   }
   XrResult copy_to_image(std::uint32_t name, VkImage destination, const xr::ImageDesc &desc,
                          std::uint64_t fence, bool bottom_up) override {
-    CHECK_FALSE(host_queue_locked);
+    CHECK_FALSE(host_queue_locked());
     auto it = images.find(name);
     if (it == images.end())
       return XR_ERROR_HANDLE_INVALID;

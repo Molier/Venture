@@ -283,6 +283,8 @@ void Session::created(SessionOwner requested) {
   }
   const auto* async_setting = venture::environment::getenv("VENTURE_XR_ASYNC_END");
   lead.async = async_setting && std::string_view(async_setting) == "1";
+  const auto* begin_setting = venture::environment::getenv("VENTURE_XR_BEGIN_AHEAD");
+  begin_ahead = begin_setting && std::string_view(begin_setting) == "1";
   display_timing.restart();
   guest_swap_interval = 1;
   logged_swap_interval = 0;
@@ -335,6 +337,50 @@ struct HostWaiter {
   bool begin_deferred = false;
   bool begin_pending = false;
   XrResult begin_result = XR_SUCCESS;
+  // A host xrBeginFrame alone (Session::begin_ahead). A runtime that paces in
+  // xrBeginFrame (SteamVR) blocks there with the queue lock held, which the
+  // guest's submits and image calls need too. So this waiter first sleeps
+  // without that lock until just before the runtime lets go again: one period
+  // after it last did.
+  static constexpr std::int64_t begin_margin_ns = 500'000, begin_blocked_ns = 200'000;
+  bool begin_alone = false;
+  bool begin_alone_failed = false;  // with begin_result, until the guest's End takes it
+  std::int64_t begin_period_ns = 0;
+  std::int64_t begin_opened_ns = 0;  // when a blocked Begin last returned, then a period per Begin; zero: unknown
+  void run_begin(std::unique_lock<std::mutex>& lock) {
+    const auto target = session;
+    const bool shared = shared_queue;
+    const auto opens = begin_opened_ns ? begin_opened_ns + begin_period_ns : 0;
+    bool slept = false;
+    if (opens) {
+      const auto ahead = opens - begin_margin_ns - monotonic_ns();
+      if (ahead > 0 && ahead < begin_period_ns) {
+        slept = true;
+        changed.wait_for(lock, std::chrono::nanoseconds(ahead), [&] { return cancelled; });
+      }
+    }
+    auto r = XR_ERROR_SESSION_NOT_RUNNING;
+    if (!cancelled) {
+      lock.unlock();
+      std::int64_t start = 0, returned = 0;
+      {
+        HostQueueLock queue(shared);
+        start = monotonic_ns();
+        r = !queue ? XR_ERROR_RUNTIME_FAILURE
+                   : [&] { vulkan::ScopedHostWait timing("xr_begin_frame"); return xrBeginFrame(target, nullptr); }();
+        returned = monotonic_ns();
+      }
+      lock.lock();
+      if (returned - start >= begin_blocked_ns) begin_opened_ns = returned;
+      // Nothing left to wait for after the sleep: it may have been too long. Learn again.
+      else begin_opened_ns = slept || returned - opens >= begin_period_ns ? 0 : opens;
+    }
+    begin_result = XR_FAILED(r) ? r : XR_SUCCESS;
+    begin_alone_failed = XR_FAILED(r);
+    begin_alone = begin_pending = false;
+    state = State::idle;
+    changed.notify_all();
+  }
   // Takes the guest's Begin while the End is in flight; false once it returned.
   bool defer_begin() {
     std::lock_guard lock(mutex);
@@ -351,9 +397,18 @@ struct HostWaiter {
   XrResult settle_for_wait() {
     std::unique_lock lock(mutex);
     changed.wait(lock, [&] { return !begin_pending; });
+    // A host frame that failed to begin is this wait's failure too: the host's
+    // next wait might never return. The guest's End still returns it as well.
+    if (begin_alone_failed) return begin_result;
     if (!end_alone || state != State::done) return XR_SUCCESS;
     state = State::idle;
     return result;
+  }
+  // A Begin alone only: one deferred behind an asynchronous End is waited for
+  // by the guest's own End, which then holds no queue lock.
+  void settle_begin() {
+    std::unique_lock lock(mutex);
+    changed.wait(lock, [&] { return !begin_alone; });
   }
   bool begin_owed() {
     std::lock_guard lock(mutex);
@@ -365,6 +420,7 @@ struct HostWaiter {
     changed.wait(lock, [&] { return !begin_pending; });
     const auto r = begin_result;
     begin_result = XR_SUCCESS;
+    begin_alone_failed = false;
     return r;
   }
   // Until an asynchronous host End has returned. With `take`, a failed End
@@ -382,6 +438,10 @@ struct HostWaiter {
     for (;;) {
       changed.wait(lock, [&] { return state == State::requested || retired; });
       if (state != State::requested) return;
+      if (begin_alone) {
+        run_begin(lock);
+        continue;
+      }
       const auto target = session;
       auto owner = std::move(end_owner);
       auto completed = std::move(end_completed);
@@ -548,6 +608,14 @@ void Session::finish_host_end() {
   }
   if (waiter) waiter->await_end();
 }
+void Session::finish_host_begin() {
+  std::shared_ptr<HostWaiter> waiter;
+  {
+    std::lock_guard lock(mutex);
+    waiter = host_waiter;
+  }
+  if (waiter) waiter->settle_begin();
+}
 void Session::request_host_wait() {
   std::function<void()> none;
   request_host_end({XR_TYPE_FRAME_END_INFO}, nullptr, none);
@@ -566,6 +634,28 @@ bool Session::request_host_end(const XrFrameEndInfo& info, std::shared_ptr<const
   host_waiter->end_alone = bool(completed) || !lead_active();
   host_waiter->end_completed = std::move(completed);
   host_waiter->end_info = info;
+  host_waiter->shared_queue = uses_shared_gpu;
+  host_waiter->cancelled = false;
+  host_waiter->session = handle;
+  host_waiter->generation = run_generation;
+  host_waiter->state = HostWaiter::State::requested;
+  host_waiter->changed.notify_all();
+  return true;
+}
+bool Session::request_host_begin() {
+  const auto period = pending_frame.predictedDisplayPeriod;
+  if (!DisplayTiming::valid_period(period)) return false;
+  if (!host_waiter) {
+    host_waiter = std::make_shared<HostWaiter>();
+    std::thread([waiter = host_waiter] { waiter->run(); }).detach();
+  }
+  std::lock_guard lock(host_waiter->mutex);
+  if (host_waiter->state != HostWaiter::State::idle || host_waiter->begin_result != XR_SUCCESS) return false;
+  host_waiter->end_alone = true;  // no host wait follows
+  host_waiter->begin_alone = host_waiter->begin_pending = true;
+  // The display's period, not this frame's prediction: SteamVR predicts a doubled period after a lost slot.
+  // Sleeping that long made the next frame late too, and so on: 60 fps instead of 90 for seconds at a time.
+  host_waiter->begin_period_ns = std::min<std::int64_t>(period, display_timing.period.load());
   host_waiter->shared_queue = uses_shared_gpu;
   host_waiter->cancelled = false;
   host_waiter->session = handle;
@@ -610,6 +700,10 @@ void Session::drain_host_wait() {
   std::unique_lock lock(host_waiter->mutex);
   host_waiter->changed.wait(lock, [&] { return host_waiter->state != HostWaiter::State::requested; });
   host_waiter->state = HostWaiter::State::idle;
+  if (begin_ahead) {  // the frame it belonged to ends with the session
+    host_waiter->begin_result = XR_SUCCESS;
+    host_waiter->begin_alone_failed = false;
+  }
 }
 namespace {
 // Keep malformed host predictions out of pacing state. The next led Wait
@@ -1018,7 +1112,7 @@ XrResult Session::begin(const XrFrameBeginInfo *info) {
       std::lock_guard lock(mutex);
       waiter = host_waiter;
     }
-    if (waiter && waiter->defer_begin()) {
+    if ((waiter && waiter->defer_begin()) || (begin_ahead && request_host_begin())) {
       ++deferred_begins;
       frame = pending_frame;
       pending_wait = false;
@@ -1096,10 +1190,13 @@ XrResult Session::end(const XrFrameEndInfo *info, std::shared_ptr<const void> ow
   // A host Begin deferred to the waiter runs before this End.
   if (host_waiter && host_waiter->begin_owed()) {
     const auto waiter = host_waiter;
+    const auto generation = run_generation;
     mutex.unlock();
     const auto begun = waiter->await_begin();
     mutex.lock();
     note(begun);
+    // The session ended, and maybe began again, meanwhile: this frame is gone.
+    if (generation != run_generation) return XR_FAILED(lost) ? lost : XR_ERROR_SESSION_NOT_RUNNING;
     if (XR_FAILED(begun)) {
       phase = pending_wait ? Phase::waited : Phase::idle;
       if (pending_wait) frame = pending_frame;

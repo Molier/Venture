@@ -107,6 +107,12 @@ std::int32_t submit_frame(Mobile *mobile, const Submit *frame, const FenceMap *f
     log::info("vrapi", "Swap interval={} requested; guest cadence follows the host display={} Hz",
         frame->swap_interval, session().display_timing.rate());
   }
+  // A Vulkan game's images hold its queue lock until after the host End, which
+  // follows this frame's host Begin. One still owed by the host waiter takes
+  // that lock, so it lands first; the API lock keeps this frame meanwhile.
+  sl.unlock();
+  session().finish_host_begin();
+  sl.lock();
   Images images(*frame, fences);
   if (auto prepared = images.ready(); XR_FAILED(prepared)) return result(prepared, "SubmitFrame queue");
   std::vector<LayerStorage> storage(frame->layer_count);

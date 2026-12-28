@@ -112,6 +112,8 @@ extern "C" VENTURE_MOCK_EXPORT void ventureMockXrRestartSession();
 // STOPPING; after the application's xrEndSession, IDLE then EXITING.
 extern "C" VENTURE_MOCK_EXPORT void ventureMockXrEndSession();
 // Host session loss: queues LOSS_PENDING; frame calls return SESSION_LOST.
+// Display slots lost with VENTURE_MOCK_PACE_IN_BEGIN.
+extern "C" VENTURE_MOCK_EXPORT std::uint64_t ventureMockXrSlotsLost();
 extern "C" VENTURE_MOCK_EXPORT void ventureMockXrLoseSession();
 extern "C" VENTURE_MOCK_EXPORT bool ventureMockXrAwaitHaptics(std::uint32_t count,
                                                     std::uint32_t milliseconds);
