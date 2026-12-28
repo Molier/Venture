@@ -4,13 +4,21 @@
 #include <vk_mem_alloc.h>
 #include "texture_memory.h"
 #include "internal.h"
+#include "memory_reserve.h"
+#include "common/environment.h"
+#include "common/log.h"
 #include "core/alloc_failure.h"
+#include "core/memory_pressure.h"
 #include "gfx/gpu_device.h"
 #include "gfx/vulkan_memory.h"
+#include "platform/memory.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <map>
 #include <mutex>
+#include <vector>
 
 namespace venture::vulkan {
 namespace {
@@ -23,6 +31,39 @@ std::mutex allocator_mutex;
 std::map<VkDevice, std::shared_ptr<Allocator>> allocators;
 std::atomic<bool> refused{false};
 std::atomic<int> failing{0};
+std::mutex reserve_mutex;
+std::map<VkDevice, std::shared_ptr<MemoryReserve>> reserves;
+std::shared_ptr<MemoryReserve> reserve_for(VkDevice device) {
+  std::lock_guard lock(reserve_mutex);
+  const auto it = reserves.find(device);
+  return it == reserves.end() ? nullptr : it->second;
+}
+std::uint64_t release_reserves() {
+  std::vector<std::shared_ptr<MemoryReserve>> all;
+  {
+    std::lock_guard lock(reserve_mutex);
+    for (const auto& [device, reserve] : reserves) all.push_back(reserve);
+  }
+  std::uint64_t bytes = 0;
+  for (const auto& reserve : all) bytes += reserve->release();
+  return bytes;
+}
+// At most one line per 10 s, from whichever thread allocates.
+void log_reserve(MemoryReserve& reserve) {
+  static std::atomic<std::int64_t> next{0};
+  const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  auto due = next.load(std::memory_order_relaxed);
+  if (now < due || !next.compare_exchange_strong(due, now + 10)) return;
+  const auto c = reserve.counts();
+  log::info("vulkan", "Memory ahead: {} blocks were ready, {} were not ({:.1f} ms), {} MiB held", c.ready, c.missed,
+            double(c.missed_ns) / 1e6, c.held >> 20);
+}
+VkResult VKAPI_CALL pool_allocate(VkDevice device, const VkMemoryAllocateInfo* info,
+                                  const VkAllocationCallbacks* callbacks, VkDeviceMemory* out) {
+  return allocate_device_memory(reinterpret_cast<PFN_vkAllocateMemory>(raw_device_proc(device, "vkAllocateMemory")),
+                                device, *info, callbacks, out);
+}
 // Each VMA block is one vkAllocateMemory against maxMemoryAllocationCount.
 void VKAPI_CALL block_allocated(VmaAllocator, std::uint32_t, VkDeviceMemory, VkDeviceSize, void*) {
   note_device_memory(1);
@@ -68,6 +109,7 @@ VkResult allocator_for(VkDevice device, std::shared_ptr<Allocator>& out) {
   functions.vkGetInstanceProcAddr = gfx::gpu_device().get_instance_proc_addr;
   functions.vkGetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
       functions.vkGetInstanceProcAddr(device_instance(device), "vkGetDeviceProcAddr"));
+  if (reserve_for(device)) functions.vkAllocateMemory = pool_allocate;
   VmaAllocatorCreateInfo info{};
   info.instance = device_instance(device);
   info.physicalDevice = device_physical(device);
@@ -170,13 +212,54 @@ void fail_texture_allocations(int count) {
   failing.store(count);
   if (count < 0) refused.store(false);
 }
+void prepare_memory_reserve(VkDevice device) {
+  const char* text = environment::getenv("VENTURE_VULKAN_MEMORY_AHEAD");
+  const auto limit = VkDeviceSize(text ? std::strtoul(text, nullptr, 10) : 0) << 20;
+  if (!limit) return;
+  VkPhysicalDeviceMemoryProperties memory{};
+  const auto physical = device_physical(device);
+  reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+      raw_physical_proc(physical, "vkGetPhysicalDeviceMemoryProperties"))(physical, &memory);
+  // Mappable system memory only: GPU memory costs the caller microseconds.
+  constexpr VkMemoryPropertyFlags relevant = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+  std::uint32_t types = 0;
+  for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+    if ((memory.memoryTypes[i].propertyFlags & relevant) == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) types |= 1u << i;
+  {
+    std::lock_guard lock(reserve_mutex);
+    reserves[device] = std::make_shared<MemoryReserve>(
+        device, reinterpret_cast<PFN_vkFreeMemory>(raw_device_proc(device, "vkFreeMemory")), limit, types,
+        [](int n) { note_device_memory(n); }, std::chrono::seconds(1), platform::gather_huge_pages);
+  }
+  static std::once_flag once;
+  std::call_once(once, [] {
+    alloc_failure::add_relief(release_reserves);
+    memory_pressure::on_pressure("memory allocated ahead", [](memory_pressure::Level) { return release_reserves(); });
+  });
+  log::info("vulkan", "System memory for the GPU is allocated ahead, up to {} MiB per block size", limit >> 20);
+}
+VkResult allocate_device_memory(PFN_vkAllocateMemory driver, VkDevice device, const VkMemoryAllocateInfo& info,
+                                const VkAllocationCallbacks* callbacks, VkDeviceMemory* out) {
+  const auto reserve = callbacks ? nullptr : reserve_for(device);
+  if (!reserve) return driver(device, &info, callbacks, out);
+  const auto result = reserve->allocate(driver, info, out);
+  log_reserve(*reserve);
+  return result;
+}
 void release_texture_allocator(VkDevice device) {
+  std::shared_ptr<MemoryReserve> reserve;
+  {
+    std::lock_guard lock(reserve_mutex);
+    if (auto node = reserves.extract(device); !node.empty()) reserve = std::move(node.mapped());
+  }
   std::shared_ptr<Allocator> removed;
   {
     std::lock_guard lock(allocator_mutex);
     auto node = allocators.extract(device);
     if (!node.empty()) removed = std::move(node.mapped());
   }
+  removed.reset();
+  if (reserve) reserve->stop();
   // Pending GPU retirement closures retain their allocator until their final
   // range is freed. No Vulkan allocation/free runs under texture_lock.
 }

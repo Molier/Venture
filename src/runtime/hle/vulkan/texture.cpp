@@ -2194,7 +2194,7 @@ VkResult VKAPI_CALL allocate_guest_memory(VkDevice d, const VkMemoryAllocateInfo
       link->pNext = next->pNext;
     } else link = next;
   }
-  auto result = vk<PFN_vkAllocateMemory>(d, "vkAllocateMemory")(d, &copy, alloc, out);
+  auto result = allocate_device_memory(vk<PFN_vkAllocateMemory>(d, "vkAllocateMemory"), d, copy, alloc, out);
   if (out_of_memory_result(result)) result = allocate_guest_bar_fallback(d, copy, alloc, out, result);
   if (result == VK_SUCCESS) note_device_memory(1);
   // The guest receives the error as the API defines; the log says why.
@@ -4648,6 +4648,7 @@ void prepare_texture_device(VkDevice device) {
   const int mode = compression_mode();
   log::info("facts", "Texture compression at launch: {}", mode == 0 ? "Off" : mode == 2 ? "Automatic" : "Always");
   alloc_failure::add_relief(release_idle_scratch);
+  prepare_memory_reserve(device);
   if (texture_buffer_address(device)) {
     log::info("facts", "Texture uploads: private buffer addresses for ASTC and ETC2/EAC");
     start_pipeline(device, astc_mode, TextureBinding::addresses);
