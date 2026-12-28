@@ -206,7 +206,8 @@ std::uint32_t svc_for(Execution execution) {
   return kSvcHleCall;
 }
 FunctionId add(Registry& r, std::string_view library, std::string_view name, Handler handler, void* user,
-               Execution execution = Execution::RunLoop, TryHandler try_handler = nullptr) {
+               Execution execution = Execution::RunLoop, TryHandler try_handler = nullptr,
+               InlineOp inline_op = InlineOp::None) {
   if (!handler || r.next == capacity) throw std::runtime_error("invalid or exhausted HLE registration");
   auto id = r.next;
   if (census_enabled) (void)census();
@@ -231,6 +232,7 @@ FunctionId add(Registry& r, std::string_view library, std::string_view name, Han
   record_unwind_stub(info->thunk, std::uint32_t(code.instructions().size_bytes()), GuestStub::hle_call, condition_wait ? 1 : 0);
   info->execution = execution;
   info->try_handler = try_handler;
+  info->inline_op = inline_op;
   info->id = id;
   if (census_enabled && timing_requested && timed_api(library, name)) {
     census().originals[id] = {info->handler, info->try_handler, library == "libopenxr_loader.so" && name == "xrEndFrame"};
@@ -244,8 +246,8 @@ FunctionId add(Registry& r, std::string_view library, std::string_view name, Han
   return id;
 }
 }
-FunctionId register_function(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler) {
-  auto& r = registry(); std::lock_guard lock(r.mutex); return add(r, library, name, handler, user, execution, try_handler);
+FunctionId register_function(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler, InlineOp inline_op) {
+  auto& r = registry(); std::lock_guard lock(r.mutex); return add(r, library, name, handler, user, execution, try_handler, inline_op);
 }
 const FunctionInfo& function(FunctionId id) {
   if (id >= capacity) throw std::runtime_error("invalid HLE function id");
@@ -309,8 +311,8 @@ std::vector<FunctionInfo> registered_functions() {
 std::uint64_t registered_functions_generation() noexcept {
   return registry().generation.load(std::memory_order_acquire);
 }
-GuestAddr make_thunk(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler) {
-  return thunk_address(register_function(library, name, handler, user, execution, try_handler));
+GuestAddr make_thunk(std::string_view library, std::string_view name, Handler handler, void* user, Execution execution, TryHandler try_handler, InlineOp inline_op) {
+  return thunk_address(register_function(library, name, handler, user, execution, try_handler, inline_op));
 }
 GuestAddr code_stub(std::span<const std::uint32_t> instructions, std::string_view) {
   auto& r = registry(); std::lock_guard lock(r.mutex); return emit(r, instructions);
@@ -425,6 +427,22 @@ void dispatch(GuestThread& thread, FunctionId id) {
   }
   catch (const MemoryFault& fault) { deliver_memory_fault(thread, id, fault); }
   catch (const std::exception& error) { note_escape(error, id); throw; }
+}
+namespace {
+// Nothing observes HLE calls: census, profiler, startup, shutdown or API traces.
+bool unobserved() {
+  return !census_enabled && !profile::enabled && !startup_diagnostics::enabled &&
+      !shutdown_trace::enabled && !trace_gl && !trace_xr && !trace_audio;
+}
+}
+bool inline_ops_enabled() {
+  static const bool enabled = [] {
+    const auto* value = environment::getenv("VENTURE_JIT_INLINE_MUTEX");
+    const bool on = value && std::string_view(value) == "1" && unobserved() && !shutdown_trace::mutex_watch_enabled;
+    log::info("switch", "VENTURE_JIT_INLINE_MUTEX {}", on ? "on" : "off");
+    return on;
+  }();
+  return enabled;
 }
 bool dispatch_in_jit(GuestThread& thread, FunctionId id) {
   const auto& f = function(id);
@@ -543,6 +561,7 @@ bool Cpu::dispatch_hle_in_jit(const hle::FunctionInfo& info, hle::Registers regi
   try { return hle::dispatch_registered_in_jit(*hle_thread_, info, registers); }
   catch (...) { hle_exception_ = std::current_exception(); return false; }
 }
+void Cpu::raise_hle_fault(const hle::MemoryFault& fault) { hle_exception_ = std::make_exception_ptr(fault); }
 void Cpu::rethrow_hle_exception() {
   if (!hle_exception_) return;
   auto exception = std::exchange(hle_exception_, {});

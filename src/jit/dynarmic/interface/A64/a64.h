@@ -116,6 +116,11 @@ public:
     /// Clears exclusive state for this core.
     void ClearExclusiveState();
 
+    /// Venture: the owner id emitted lock operations use (UserConfig::svc_inline); 0 makes them all call out.
+    void SetInlineSvcThread(std::uint32_t id);
+    /// Venture: supervisor calls completed in emitted code. Owner thread only.
+    std::uint64_t InlineSvcCount() const;
+
     /**
      * Returns true if Jit::Run was called but hasn't returned yet.
      * i.e.: We're in a callback.

@@ -73,6 +73,10 @@ public:
 
     void ClearCache() override;
     void EmitCallEdge(A64EmitContext& ctx, u64 target, u32 kind, bool dynamic = false);
+    /// The operation to emit for a resolved supervisor call (UserConfig::svc_inline).
+    A64::InlineSvc InlineSvcFor(const void* metadata) const;
+    /// Emits it; `call` emits the ordinary supervisor call for the cases it does not complete.
+    void EmitInlineMutex(A64EmitContext& ctx, IR::Inst* inst, A64::InlineSvc op, u32 imm, std::function<void(bool fault)> call);
     void MarkProfileLink(IR::LocationDescriptor source, IR::LocationDescriptor target);
     ::Common::unordered_set<CodePtr> profile_internal_links;
     size_t profile_prefix_size = 0;

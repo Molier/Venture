@@ -87,6 +87,20 @@ enum class AtomicOp : std::uint8_t {
     Add, Clear, Eor, Set, SMax, SMin, UMax, UMin, Swap, CompareAndSwap
 };
 
+/// Venture: supervisor calls the backend may complete in emitted code (UserConfig::svc_inline).
+/// X0 points at a lock word {u32 state, u32 owner, u32 depth}. state bits 0-1:
+/// 0 free, 1 held, 2 held with waiters; bits 14-15: 0 plain, 1 recursive,
+/// 2 error-checking, 3 invalid. The emitted code completes an operation that
+/// needs no waiting and no wake and returns 0 in X0; everything else makes the
+/// supervisor call with the guest state untouched. A fault on the lock word
+/// makes it with InlineSvcFault() added to the immediate: the callback must
+/// raise that fault, not touch the word itself.
+enum class InlineSvc : std::uint8_t { None, MutexLock, MutexUnlock };
+/// Above any 16-bit immediate: bit 16, the 32-bit word that faulted (17-18), a write (19).
+constexpr std::uint32_t InlineSvcFault(unsigned word, bool write) {
+    return 0x10000u | word << 17 | (write ? 0x80000u : 0u);
+}
+
 enum class InstructionCacheOperation {
     /// IC IVAU
     InvalidateByVAToPoU,
@@ -442,6 +456,9 @@ struct UserConfig {
     std::optional<std::uint32_t> svc_fast;
     // Translation-only immutable metadata for an exact registered thunk.
     std::function<const void*(VAddr, std::uint32_t)> svc_lookup;
+    /// Venture: the operation to emit for a call svc_lookup resolved to this metadata.
+    /// Requires identity fastmem and Jit::SetInlineSvcThread.
+    std::function<InlineSvc(const void*)> svc_inline;
     std::optional<std::uint32_t> svc_fp_transfer;
     /// A fast supervisor call whose callback keeps the guest MXCSR: no switch to
     /// the host MXCSR and back. Host floating-point code in the callback rounds in

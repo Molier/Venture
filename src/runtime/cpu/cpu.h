@@ -18,7 +18,7 @@
 
 namespace venture {
 class GuestThread;
-namespace hle { struct FunctionInfo; class Registers; }
+namespace hle { struct FunctionInfo; struct MemoryFault; class Registers; }
 
 struct Vec128 {
   std::uint64_t lo = 0;
@@ -60,7 +60,9 @@ struct CpuProfileSnapshot {
 class Cpu {
  public:
   virtual ~Cpu() = default;
-  void bind_thread(GuestThread& thread) { hle_thread_ = &thread; }
+  virtual void bind_thread(GuestThread& thread) { hle_thread_ = &thread; }
+  // HLE calls completed by emitted code, without a host call (owner thread only).
+  virtual std::uint64_t inline_calls() const { return 0; }
   void rethrow_hle_exception();
 
   // Runs guest code from the current PC until one of the CpuExit conditions.
@@ -148,6 +150,7 @@ class Cpu {
   // callback records them; the thread loop rethrows after leaving Run.
   bool dispatch_hle_in_jit();
   bool dispatch_hle_in_jit(const hle::FunctionInfo&, hle::Registers);
+  void raise_hle_fault(const hle::MemoryFault& fault);  // as if the called function had thrown it
   bool has_hle_exception() const { return bool(hle_exception_); }
  private:
   GuestThread* hle_thread_ = nullptr;

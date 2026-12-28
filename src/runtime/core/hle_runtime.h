@@ -9,6 +9,9 @@ namespace venture::hle {
 struct MemoryFault { GuestAddr address; bool write = false, bus = false; };
 bool dispatch_in_jit(GuestThread& thread, FunctionId id);
 bool dispatch_registered_in_jit(GuestThread& thread, const FunctionInfo& info, Registers registers = {});
+// VENTURE_JIT_INLINE_MUTEX=1: the A64 JIT emits FunctionInfo::inline_op operations.
+// False while any diagnostic that has to see those calls is on.
+bool inline_ops_enabled();
 // Translation-only lookup. Exact registered instruction bytes are required;
 // modified thunks and entry into their bodies use ordinary SVC dispatch.
 const FunctionInfo* resolve_thunk(GuestAddr entry, std::uint32_t svc);

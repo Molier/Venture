@@ -272,6 +272,15 @@ class DynarmicCpu final : public Cpu, private Dynarmic::A64::UserCallbacks {
     const auto* thunk_metadata = environment::getenv("VENTURE_HLE_THUNK_METADATA");
     if (!thunk_metadata || std::string_view(thunk_metadata) != "0")
       config.svc_lookup = [](VAddr entry, std::uint32_t svc) { return hle::resolve_thunk(entry, svc); };
+    // Candidate (default off): uncontended guest mutex locks and unlocks without a host call.
+    if (hle::inline_ops_enabled())
+      config.svc_inline = [](const void* metadata) {
+        switch (static_cast<const hle::FunctionInfo*>(metadata)->inline_op) {
+          case hle::InlineOp::MutexLock: return Dynarmic::A64::InlineSvc::MutexLock;
+          case hle::InlineOp::MutexUnlock: return Dynarmic::A64::InlineSvc::MutexUnlock;
+          default: return Dynarmic::A64::InlineSvc::None;
+        }
+      };
     if (pc_trace::selection().count) {
       pc_observer_slot_ = pc_trace::claim();
       config.diagnostic_entry.selected = [](VAddr pc) { return pc_trace::selection().contains(pc); };
@@ -371,6 +380,11 @@ class DynarmicCpu final : public Cpu, private Dynarmic::A64::UserCallbacks {
       // Invalidation is serviced by the owning host thread, never concurrently with JIT state.
     }
   }
+  void bind_thread(GuestThread& thread) override {
+    Cpu::bind_thread(thread);
+    jit_->SetInlineSvcThread(static_cast<std::uint32_t>(thread.tid()));
+  }
+  std::uint64_t inline_calls() const override { return jit_->InlineSvcCount(); }
   void request_halt() override { external_halt_.store(true); jit_->HaltExecution(HaltReason::UserDefined2); }
   JitBlockList detach_jit_hints() noexcept override { return std::exchange(block_list_, JitBlockList{}); }
   bool pretranslate(std::uint64_t descriptor) noexcept override {
@@ -668,6 +682,13 @@ class DynarmicCpu final : public Cpu, private Dynarmic::A64::UserCallbacks {
   void CallSVCFastKnown(std::uint32_t immediate, const void* metadata, void* state) override {
     svc_ = immediate;
     auto& registers = *static_cast<jit_backend::A64State*>(state);
+    if (immediate > 0xffff) [[unlikely]] {  // a fault in an emitted operation: Dynarmic::A64::InlineSvcFault
+      svc_ = immediate & 0xffff;
+      raise_hle_fault({jit_->GetRegister(0) + (immediate >> 17 & 3) * 4, (immediate >> 19 & 1) != 0});
+      exit_ = CpuExit::HleException;
+      jit_->HaltExecution();
+      return;
+    }
     if (hle::GuestFpScope fp(immediate == kSvcHleCallFastGuestFp);
         dispatch_hle_in_jit(*static_cast<const hle::FunctionInfo*>(metadata), hle::Registers(jit_backend::registers(registers))))
       return;

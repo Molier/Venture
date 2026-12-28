@@ -111,6 +111,7 @@ class GuestThread {
   std::atomic<std::uint64_t> pending_signals{0};
   std::uint64_t blocked_signals = 0;
   // Run-loop boundaries, including completed in-JIT HLE calls (owner only).
+  // Calls completed by emitted code are counted apart: Cpu::inline_calls().
   // The signal model distinguishes an immediate retry from guest progress.
   std::uint64_t cpu_exits = 0;
   // Interrupt generations prevent a wake between a wait's check and enqueue from being lost.

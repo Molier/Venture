@@ -419,6 +419,8 @@ void debuggerd_signal_handler(hle::CallContext& ctx) {
   report_crash(thread, info, frame);
   resend_signal(thread, info);
 }
+// CPU exits and completed HLE calls: moves whenever guest code made progress.
+std::uint64_t progress(GuestThread& thread) { return thread.cpu_exits + thread.cpu().inline_calls(); }
 // Records a synchronous fault delivered to a guest handler and returns how many
 // consecutive deliveries found the same instruction, address and registers
 // right after the handler resumed it, with no other CPU exit in between. Guest
@@ -426,7 +428,7 @@ void debuggerd_signal_handler(hle::CallContext& ctx) {
 // same fault again starts a new count.
 unsigned record_fault(GuestThread& thread, const Info& info) {
   auto& cpu = thread.cpu();
-  LastFault fault{info.signo, info.code, cpu.pc(), info.fault_address, {}, false, 1, thread.cpu_exits};
+  LastFault fault{info.signo, info.code, cpu.pc(), info.fault_address, {}, false, 1, progress(thread)};
   for (int i = 0; i < (cpu.isa() == GuestIsa::a32 ? 16 : 31); ++i) fault.registers[i] = cpu.x(i);
   fault.registers[31] = cpu.sp(); fault.registers[32] = cpu.pstate();
   std::lock_guard lock(mutex);
@@ -496,7 +498,7 @@ bool deliver(GuestThread& thread, const Info& info, bool synchronous) {
       std::lock_guard lock(mutex);
       auto& last = states[&thread].fault;
       if (last.signo == info.signo && last.pc == fault_pc) {
-        last.resumed = cpu.pc() == fault_pc; last.exits = thread.cpu_exits;
+        last.resumed = cpu.pc() == fault_pc; last.exits = progress(thread);
       }
     }
     last_restart = action.flags & sa_restart;

@@ -83,7 +83,7 @@ struct PortableReloc {
     u32 site = 0;       // offset in its part
     bool cold = false;  // site part
     u8 size = 0;        // 1 or 4: displacement; 8: absolute address
-    s32 addend = 0;     // displacement: stored = target - site + addend
+    s32 addend = 0;     // displacement: stored = target - site + addend; Svc: the A64::InlineSvc emitted
     PortableRef target;
     bool operator==(const PortableReloc&) const = default;
 };
@@ -188,6 +188,7 @@ public:
         size_t site;
         u64 pc;
         u32 imm;
+        u8 inline_op;  // A64::InlineSvc emitted with it
     };
     std::vector<Svc> svcs;
     struct Link {

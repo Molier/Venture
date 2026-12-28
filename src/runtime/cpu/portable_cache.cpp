@@ -4,6 +4,7 @@
 #include "common/file_ops.h"
 #include "common/log.h"
 #include "common/paths.h"
+#include "core/hle_runtime.h"
 #include "core/linker.h"
 #include "core/process.h"
 #include <algorithm>
@@ -120,13 +121,16 @@ std::uint64_t fingerprint() {
                            "VENTURE_JIT_BLOCK_ALIGN", "VENTURE_JIT_BOUNDED_HALT",
                            "VENTURE_JIT_COLD_ABORT_STATE", "VENTURE_JIT_COLD_REGION", "VENTURE_JIT_COMPACT_LINKS", "VENTURE_JIT_DEFER_IC", "VENTURE_JIT_DISABLED_HOST_FEATURES",
                            "VENTURE_JIT_DISPATCH_BITS", "VENTURE_JIT_EXCLUSIVE_ELISION", "VENTURE_JIT_EXCLUSIVE_GENERATIONS", "VENTURE_JIT_FRAME_CHAIN",
-                           "VENTURE_JIT_HOST_RETURNS", "VENTURE_JIT_INLINE_ATOMICS", "VENTURE_JIT_INLINE_DISPATCH", "VENTURE_JIT_INLINE_RSB_POP",
+                           "VENTURE_JIT_HOST_RETURNS", "VENTURE_JIT_INLINE_ATOMICS", "VENTURE_JIT_INLINE_DISPATCH", "VENTURE_JIT_INLINE_MUTEX", "VENTURE_JIT_INLINE_RSB_POP",
                            "VENTURE_JIT_LOCKED_EXCLUSIVE_LOADS", "VENTURE_JIT_LOW_LANE_ALIAS", "VENTURE_JIT_NZCV_LIVENESS", "VENTURE_JIT_RECIP_ESTIMATE_CALL",
                            "VENTURE_JIT_REDUCED_ERROR_FP", "VENTURE_JIT_SITE_CACHE", "VENTURE_JIT_SVC_RETURN_LINK", "VENTURE_PROFILE_OUTLINED_ATOMICS"}) {
     const auto* value = environment::getenv(name);
     h = fnv(h, name);
     h = fnv(h, value ? std::string_view(value) : std::string_view("unset"));
   }
+  // Diagnostics that must see the calls turn the inline operations off.
+  const bool inline_ops = hle::inline_ops_enabled();
+  h = fnv(h, &inline_ops, sizeof(inline_ops));
 #if defined(__x86_64__) || defined(_M_X64)
   unsigned regs[4]{};
   // The default return path also depends on the CPU vendor (leaf 0).

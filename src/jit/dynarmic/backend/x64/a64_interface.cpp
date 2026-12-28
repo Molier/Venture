@@ -152,7 +152,11 @@ public:
 
     void Reset() {
         ASSERT(!is_executing);
+        const auto inline_svc_thread = jit_state.inline_svc_thread;
+        const auto inline_svc_count = jit_state.inline_svc_count;
         jit_state = {};
+        jit_state.inline_svc_thread = inline_svc_thread;
+        jit_state.inline_svc_count = inline_svc_count;
         BindHostReturnStack();
     }
 
@@ -255,6 +259,14 @@ public:
 
     void ClearExclusiveState() {
         jit_state.exclusive_state = 0;
+    }
+
+    void SetInlineSvcThread(u32 id) {
+        jit_state.inline_svc_thread = id;
+    }
+
+    u64 InlineSvcCount() const {
+        return jit_state.inline_svc_count;
     }
 
     bool IsExecuting() const {
@@ -600,6 +612,14 @@ void Jit::SetPstate(u32 value) {
 
 void Jit::ClearExclusiveState() {
     impl->ClearExclusiveState();
+}
+
+void Jit::SetInlineSvcThread(std::uint32_t id) {
+    impl->SetInlineSvcThread(id);
+}
+
+std::uint64_t Jit::InlineSvcCount() const {
+    return impl->InlineSvcCount();
 }
 
 bool Jit::IsExecuting() const {
