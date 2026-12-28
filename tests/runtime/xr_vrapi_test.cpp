@@ -1062,6 +1062,73 @@ TEST_CASE("VrApi Vulkan copies persistent guest images on the guest-owned device
   CHECK(vg::vrapi_PollEvent(&event) == vr::abi::invalid);
 }
 
+// SubmitFrame2 holds the guest's queue lock over its copies and the host End,
+// and that End follows the frame's host Begin. A Begin still owed by the host
+// waiter needs the same lock, so it must land before the submission takes it.
+TEST_CASE("VrApi Vulkan submits a frame whose host begin is still pending") {
+  using namespace venture;
+  bool begun = false;
+  SUBCASE("begun by SubmitFrame2") {}
+  SUBCASE("begun by BeginFrame") { begun = true; }
+  struct Environment {
+    Environment() { set("1"); }
+    ~Environment() { set(""); }
+    static void set(const char* value) {
+      for (const char* name : {"VENTURE_MOCK_REALTIME", "VENTURE_MOCK_PACE_IN_BEGIN"}) {
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1); else unsetenv(name);
+#endif
+      }
+      environment::refresh();
+      ventureMockXrRefreshEnvironment();
+    }
+  } environment;
+  REQUIRE(gfx::gpu_device().get_instance_proc_addr);
+  test::VulkanDevice gpu;
+  vr::abi::Init init{1, 1, 1, 51, 0, vr::abi::vulkan_api, {1, 2, 3}};
+  REQUIRE(vg::vrapi_Initialize(&init) == 0);
+  vr::abi::SystemVulkan system{h2g(gpu.instance), h2g(gpu.physical), h2g(gpu.device)};
+  REQUIRE(vg::vrapi_CreateSystemVulkan(&system) == 0);
+  auto *ring = vg::vrapi_CreateTextureSwapChain3(2, VK_FORMAT_R8G8B8A8_UNORM, 32, 32, 1, 1);
+  REQUIRE(ring);
+  vr::abi::ModeVulkan mode{{5, 0, {1, 2, 3}, 0, 0, 0}, h2g(gpu.queue)};
+  auto *mobile = vg::vrapi_EnterVrMode(&mode.mode);
+  REQUIRE(mobile);
+  auto &s = xr::session();
+  {
+    std::lock_guard lock(s.mutex);
+    s.begin_ahead = true;
+  }
+  const auto deferred = s.deferred_begins;
+  vr::abi::Projection projection{};
+  projection.header = {1, 2, {1, 1, 1, 1}, 1, 0, 0};
+  for (auto &eye : projection.textures) {
+    eye.chain = ring; eye.index = 0; eye.rect = {0, 0, 1, 1};
+    eye.tan_angles.m[0][0] = 0.5f;
+    eye.tan_angles.m[1][1] = -0.5f;
+    eye.tan_angles.m[0][2] = eye.tan_angles.m[1][2] = -0.5f;
+    eye.tan_angles.m[2][2] = -1;
+  }
+  const vr::abi::LayerHeader *layers[]{&projection.header};
+  for (int i = 1; i <= 12; ++i) {
+    const auto time = vg::vrapi_GetPredictedDisplayTime(mobile, i);
+    projection.head = vg::vrapi_GetPredictedTracking2(mobile, time).head;
+    if (begun) {
+      REQUIRE(vg::vrapi_WaitFrame(mobile, i) == 0);
+      REQUIRE(vg::vrapi_BeginFrame(mobile, i) == 0);
+    }
+    vr::abi::Submit submit{0, 2, std::uint64_t(i), time, 0, 1, layers};
+    REQUIRE(vg::vrapi_SubmitFrame2(mobile, &submit) == 0);
+  }
+  CHECK(s.deferred_begins > deferred);
+  vg::vrapi_LeaveVrMode(mobile);
+  vg::vrapi_DestroyTextureSwapChain(ring);
+  vg::vrapi_DestroySystemVulkan();
+  vg::vrapi_Shutdown();
+}
+
 TEST_CASE("VrApi Vulkan copies reverse rows only for bottom-up layers") {
   using namespace venture;
   REQUIRE(gfx::gpu_device().get_instance_proc_addr);
@@ -4080,6 +4147,7 @@ TEST_CASE("VrApi frames ended after their GPU work keep the host's frame order a
     std::promise<void> reached, release;
     auto reached_future = reached.get_future();
     std::shared_future<void> released = release.get_future().share();
+    s.finish_host_begin();  // the frame begun above may still be at the host (begin_ahead)
     const auto before_fail = ventureMockXrStats();
     REQUIRE(end([&reached, released] {
       reached.set_value();

@@ -116,6 +116,18 @@ bool pending_frame = false;
 bool gate_wait = false, gated_wait = false;
 // ventureMockXrGateEnd: xrEndFrame blocks; host objects destroyed meanwhile are counted.
 bool gate_end = false, gated_end = false;
+// VENTURE_MOCK_PACE_IN_BEGIN: the waited frame's xrBeginFrame blocks; the slot it returned at.
+bool begin_paced = false;
+XrTime begin_slot = 0, frame_submitted_ns = 0;
+std::uint64_t begin_slots_lost = 0;
+// VENTURE_MOCK_PERIOD_IN_SLOTS=1, with PACE_IN_BEGIN: as measured on SteamVR in the headset. The frame waited for
+// after a Begin that lost slots is predicted that many periods long (22.2 ms at 90 Hz), and a frame counts for a
+// slot only if its xrEndFrame, 0.6 ms there, is over when the next one opens.
+std::int64_t begin_slot_periods = 1;
+bool period_in_slots() {
+  const char* value = venture::environment::getenv("VENTURE_MOCK_PERIOD_IN_SLOTS");
+  return value && std::strcmp(value, "1") == 0;
+}
 // ventureMockXrGateHaptics: haptic output calls block until released.
 bool gate_haptics = false, gated_haptics = false;
 std::uint32_t destroys_during_end = 0;
@@ -900,7 +912,7 @@ void record_frame(const XrFrameEndInfo& info, const std::vector<XrSwapchainSubIm
       }
     }
     const auto now = venture::xr::native_now_ns();
-    frame_log << std::format("{{\"frame\":{},\"end_time_ns\":{},\"display_time_ns\":{},\"period_ns\":{},\"end_interval_ns\":{},\"layers\":{},\"waits\":{},\"gpu_wait_ns\":{},\"pace_sleep_ns\":{},\"begins\":{},\"acquired\":{},\"released\":{},\"input_time_s\":{},\"route_time_s\":{},\"right_trigger\":{},\"right_stick\":[{},{}],\"left_trigger\":{},\"left_stick\":[{},{}],\"paced\":{},\"haptic_left\":{},\"haptic_right\":{}{}}}\n",
+    frame_log << std::format("{{\"frame\":{},\"end_time_ns\":{},\"display_time_ns\":{},\"period_ns\":{},\"end_interval_ns\":{},\"layers\":{},\"waits\":{},\"gpu_wait_ns\":{},\"pace_sleep_ns\":{},\"begins\":{},\"acquired\":{},\"released\":{},\"input_time_s\":{},\"route_time_s\":{},\"right_trigger\":{},\"right_stick\":[{},{}],\"left_trigger\":{},\"left_stick\":[{},{}],\"paced\":{},\"slots_lost\":{},\"haptic_left\":{},\"haptic_right\":{}{}}}\n",
                        frame, now, info.displayTime, script.display_period, last_end_ns ? now-last_end_ns : 0,
                        info.layerCount, stats.waits, last_gpu_wait_ns, last_pace_sleep_ns.load(),
                        stats.begins, stats.acquired, stats.released,
@@ -908,7 +920,7 @@ void record_frame(const XrFrameEndInfo& info, const std::vector<XrSwapchainSubIm
                        script.right.trigger < 0 ? script.trigger : script.right.trigger,
                        script.right.thumbstick.x, script.right.thumbstick.y,
                        script.left.trigger < 0 ? script.trigger : script.left.trigger,
-                       script.left.thumbstick.x, script.left.thumbstick.y, paced ? 1 : 0, haptic_per_hand[0], haptic_per_hand[1], content);
+                       script.left.thumbstick.x, script.left.thumbstick.y, paced ? 1 : 0, begin_slots_lost, haptic_per_hand[0], haptic_per_hand[1], content);
     if (++frame_log_unflushed >= frame_log_flush || now - frame_log_flushed_ns >= 1'000'000'000) {
       frame_log.flush();
       frame_log_unflushed = 0;
@@ -1947,7 +1959,7 @@ XrResult m_xrWaitFrame(XrSession, const XrFrameWaitInfo *, XrFrameState *out) {
   predicted = unpaced(wait_now) ? wait_now + lead
                                 : std::max(predicted + script.display_period, wait_now + lead);
   out->predictedDisplayTime = predicted;
-  out->predictedDisplayPeriod = script.display_period;
+  out->predictedDisplayPeriod = script.display_period * (period_in_slots() ? begin_slot_periods : 1);
   // Session-event delivery and the compositor's render request are independent.
   // A normal delayed compositor still requests the first image before VISIBLE.
   // Preserve the explicit pulse-then-false diagnostic for historical replay.
@@ -1965,6 +1977,13 @@ XrResult m_xrWaitFrame(XrSession, const XrFrameWaitInfo *, XrFrameState *out) {
       paced && std::strcmp(paced, "0") != 0 && !unpaced(venture::xr::native_now_ns())) {
     const auto start = venture::xr::native_now_ns();
     const auto delay = predicted - lead - start;
+    // VENTURE_MOCK_PACE_IN_BEGIN=1: xrBeginFrame blocks until the frame's slot opens, and a late frame loses
+    // a whole slot, as with SteamVR.
+    if (const char* in_begin = venture::environment::getenv("VENTURE_MOCK_PACE_IN_BEGIN");
+        in_begin && std::strcmp(in_begin, "1") == 0) {
+      begin_paced = true;
+      return XR_SUCCESS;
+    }
     lock.unlock();
     if (delay > 0) {
       sleep_for_display(delay);
@@ -1975,7 +1994,26 @@ XrResult m_xrWaitFrame(XrSession, const XrFrameWaitInfo *, XrFrameState *out) {
 }
 XrResult m_xrBeginFrame(XrSession, const XrFrameBeginInfo *) {
   TRACE_XR_CALL(xrBeginFrame);
-  std::lock_guard lock(mutex);
+  std::unique_lock lock(mutex);
+  if (std::exchange(begin_paced, false) && pending_frame && running && !session_lost) {
+    const auto start = venture::xr::native_now_ns();
+    // One slot per display period. A frame submitted more than a sixth of a
+    // period after the next slot opened misses it, and that slot is lost.
+    const auto period = script.display_period;
+    auto opens = begin_slot && start - begin_slot < 20 * period ? begin_slot + period : start;
+    const auto grace = period_in_slots() ? -600'000 : period / 6;
+    begin_slot_periods = 1;
+    while (frame_submitted_ns > opens + grace) {
+      opens += period;
+      ++begin_slots_lost;
+      ++begin_slot_periods;
+    }
+    begin_slot = opens;
+    lock.unlock();
+    if (opens > start) sleep_for_display(opens - start);
+    lock.lock();
+    last_pace_sleep_ns = venture::xr::native_now_ns() - start;
+  }
   if (session_lost) return XR_ERROR_SESSION_LOST;
   if (!running) return XR_ERROR_SESSION_NOT_RUNNING;
   if (!pending_frame)
@@ -2003,6 +2041,7 @@ XrResult m_xrEndFrame(XrSession, const XrFrameEndInfo *info) {
   if (!running) return XR_ERROR_SESSION_NOT_RUNNING;
   if (frame_phase != 2 || info->displayTime <= 0)
     return XR_ERROR_CALL_ORDER_INVALID;
+  frame_submitted_ns = venture::xr::native_now_ns();
   if (XR_FAILED(script.end_frame_result)) {
     if (!script.retain_failed_end) frame_phase = 0;
     return script.end_frame_result;
@@ -3332,6 +3371,10 @@ extern "C" VENTURE_MOCK_EXPORT void ventureMockXrEndSession() {
 }
 extern "C" VENTURE_MOCK_EXPORT void ventureMockXrFaultNextDestroySession() {
   mock::fault_next_destroy_session = true;
+}
+extern "C" VENTURE_MOCK_EXPORT std::uint64_t ventureMockXrSlotsLost() {
+  std::lock_guard lock(mock::mutex);
+  return mock::begin_slots_lost;
 }
 extern "C" VENTURE_MOCK_EXPORT void ventureMockXrLoseSession() {
   std::lock_guard lock(mock::mutex);

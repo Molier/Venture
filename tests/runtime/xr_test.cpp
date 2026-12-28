@@ -3840,7 +3840,8 @@ TEST_CASE("XR paced waits survive session restart, guest interruption and sessio
 
   // A host session loss reported by the render thread's xrBeginFrame
   // releases the pipelined waiter with the host's error, and later waits on
-  // the lost handle return it immediately instead of blocking.
+  // the lost handle return it immediately instead of blocking. A Begin made
+  // ahead (begin_ahead) has returned by then: the waiter reports the loss.
   XrFrameState waited{XR_TYPE_FRAME_STATE}, next{XR_TYPE_FRAME_STATE};
   REQUIRE(xg::xrWaitFrame(session, nullptr, &waited) == XR_SUCCESS);
   auto pipelined = std::async(std::launch::async, [&] {
@@ -3849,7 +3850,9 @@ TEST_CASE("XR paced waits survive session restart, guest interruption and sessio
   });
   CHECK(pipelined.wait_for(50ms) == std::future_status::timeout);
   ventureMockXrLoseSession();
-  CHECK(xg::xrBeginFrame(session, nullptr) == XR_ERROR_SESSION_LOST);
+  const auto lost_begin = xg::xrBeginFrame(session, nullptr);
+  CHECK((lost_begin == XR_ERROR_SESSION_LOST ||
+         (venture::xr::session().begin_ahead && lost_begin == XR_SUCCESS)));
   REQUIRE(settle(pipelined));
   CHECK(pipelined.get() == XR_ERROR_SESSION_LOST);
   CHECK(xg::xrWaitFrame(session, nullptr, &next) == XR_ERROR_SESSION_LOST);
@@ -4055,6 +4058,167 @@ TEST_CASE("XR asynchronous submission finishes its host End before host objects 
   REQUIRE(settled(gone, 30s));
   CHECK(gone.get() == XR_SUCCESS);
   CHECK(ventureMockXrDestroysDuringEnd() == 0);
+  REQUIRE(xg::xrDestroyInstance(instance) == XR_SUCCESS);
+  venture::xr::install_xr_images(nullptr);
+}
+
+TEST_CASE("XR begins a frame ahead of a host that paces in xrBeginFrame") {
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::steady_clock;
+  // Off the guest's Begin waits for the host; on it returns, and the End follows the host Begin.
+  bool ahead = false, lose = false;
+  SUBCASE("off, destroyed") {}
+  SUBCASE("off, lost") { lose = true; }
+  SUBCASE("on, destroyed") { ahead = true; }
+  SUBCASE("on, lost") { ahead = lose = true; }
+  struct Environment {
+    Environment() { set("VENTURE_MOCK_REALTIME", "1"); set("VENTURE_MOCK_PACE_IN_BEGIN", "1"); }
+    ~Environment() { set("VENTURE_MOCK_REALTIME", ""); set("VENTURE_MOCK_PACE_IN_BEGIN", ""); }
+    static void set(const char* name, const char* value) {
+#ifdef _WIN32
+      _putenv_s(name, value);
+#else
+      if (*value) setenv(name, value, 1); else unsetenv(name);
+#endif
+      venture::environment::refresh();
+      ventureMockXrRefreshEnvironment();
+    }
+  } environment;
+  venture::test::XrImageFixture interop;
+  venture::xr::install_xr_images(&interop);
+  const char *extensions[]{"XR_KHR_opengl_es_enable"};
+  XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
+  create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+  create.enabledExtensionNames = extensions;
+  create.enabledExtensionCount = 1;
+  XrInstance instance{};
+  REQUIRE(xg::xrCreateInstance(&create, &instance) == XR_SUCCESS);
+  xg::GlesBinding binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR, nullptr, 1, 2, 3};
+  XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, 1};
+  XrSession session{};
+  REQUIRE(xg::xrCreateSession(instance, &sessionInfo, &session) == XR_SUCCESS);
+  auto &s = venture::xr::session();
+  {
+    std::lock_guard lock(s.mutex);
+    s.begin_ahead = ahead;
+  }
+  XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+  auto drain_events = [&] {
+    event = {XR_TYPE_EVENT_DATA_BUFFER};
+    while (xg::xrPollEvent(instance, &event) == XR_SUCCESS) event = {XR_TYPE_EVENT_DATA_BUFFER};
+  };
+  drain_events();
+  XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+  REQUIRE(xg::xrBeginSession(session, &begin) == XR_SUCCESS);
+  drain_events();
+  std::vector<double> begins;
+  // The last frame stays begun with `leave_begun`.
+  auto frames = [&](int count, bool leave_begun = false) {
+    for (int i = 0; i < count; ++i) {
+      XrFrameState state{XR_TYPE_FRAME_STATE};
+      if (auto r = xg::xrWaitFrame(session, nullptr, &state); r != XR_SUCCESS) return r;
+      const auto start = Clock::now();
+      if (auto r = xg::xrBeginFrame(session, nullptr); r != XR_SUCCESS) return r;
+      begins.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+      if (leave_begun && i + 1 == count) return XR_SUCCESS;
+      XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime,
+                         XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 0, nullptr};
+      if (auto r = xg::xrEndFrame(session, &end); r != XR_SUCCESS) return r;
+    }
+    return XR_SUCCESS;
+  };
+  REQUIRE(frames(5) == XR_SUCCESS);
+  begins.clear();
+  const auto deferred = s.deferred_begins;
+  const auto start = Clock::now();
+  REQUIRE(frames(20) == XR_SUCCESS);
+  // The mock rejects an End before its Begin; the host's pace holds either way.
+  CHECK(Clock::now() - start > 19 * 11'111'111ns - 5ms);
+  std::sort(begins.begin(), begins.end());
+  if (ahead) {
+    CHECK(s.deferred_begins == deferred + 20);
+    CHECK(begins[10] < 2.);
+  } else {
+    CHECK(s.deferred_begins == deferred);
+    CHECK(begins[10] > 5.);
+  }
+  // A Begin still at the host is finished before the session goes.
+  REQUIRE(frames(1, true) == XR_SUCCESS);
+  if (lose) {
+    ventureMockXrLoseSession();
+    XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, 0, XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 0, nullptr};
+    CHECK(xg::xrEndFrame(session, &end) == XR_ERROR_SESSION_LOST);
+  }
+  REQUIRE(xg::xrDestroySession(session) == XR_SUCCESS);
+  REQUIRE(xg::xrDestroyInstance(instance) == XR_SUCCESS);
+  venture::xr::install_xr_images(nullptr);
+}
+
+TEST_CASE("XR a frame begun ahead after a late one does not make the next late") {
+  using namespace std::chrono_literals;
+  // SteamVR predicts a doubled period for the frame after a lost slot. It is not the time to the next slot.
+  bool ahead = false;
+  SUBCASE("off") {}
+  SUBCASE("on") { ahead = true; }
+  struct Environment {
+    Environment() { set("1"); }
+    ~Environment() { set(""); }
+    static void set(const char* value) {
+      for (const char* name : {"VENTURE_MOCK_REALTIME", "VENTURE_MOCK_PACE_IN_BEGIN", "VENTURE_MOCK_PERIOD_IN_SLOTS"})
+#ifdef _WIN32
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1); else unsetenv(name);
+#endif
+      venture::environment::refresh();
+      ventureMockXrRefreshEnvironment();
+    }
+  } environment;
+  venture::test::XrImageFixture interop;
+  venture::xr::install_xr_images(&interop);
+  const char *extensions[]{"XR_KHR_opengl_es_enable"};
+  XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
+  create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+  create.enabledExtensionNames = extensions;
+  create.enabledExtensionCount = 1;
+  XrInstance instance{};
+  REQUIRE(xg::xrCreateInstance(&create, &instance) == XR_SUCCESS);
+  xg::GlesBinding binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR, nullptr, 1, 2, 3};
+  XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, 1};
+  XrSession session{};
+  REQUIRE(xg::xrCreateSession(instance, &sessionInfo, &session) == XR_SUCCESS);
+  auto &s = venture::xr::session();
+  {
+    std::lock_guard lock(s.mutex);
+    s.begin_ahead = ahead;
+  }
+  XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+  auto drain_events = [&] {
+    event = {XR_TYPE_EVENT_DATA_BUFFER};
+    while (xg::xrPollEvent(instance, &event) == XR_SUCCESS) event = {XR_TYPE_EVENT_DATA_BUFFER};
+  };
+  drain_events();
+  XrSessionBeginInfo begin{XR_TYPE_SESSION_BEGIN_INFO, nullptr, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+  REQUIRE(xg::xrBeginSession(session, &begin) == XR_SUCCESS);
+  drain_events();
+  auto frame = [&](std::chrono::milliseconds work) {
+    XrFrameState state{XR_TYPE_FRAME_STATE};
+    REQUIRE(xg::xrWaitFrame(session, nullptr, &state) == XR_SUCCESS);
+    REQUIRE(xg::xrBeginFrame(session, nullptr) == XR_SUCCESS);
+    std::this_thread::sleep_for(work);
+    XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime,
+                       XR_ENVIRONMENT_BLEND_MODE_OPAQUE, 0, nullptr};
+    REQUIRE(xg::xrEndFrame(session, &end) == XR_SUCCESS);
+  };
+  for (int i = 0; i < 20; ++i) frame(3ms);
+  const auto before = ventureMockXrSlotsLost();
+  frame(30ms);  // one frame late enough to lose a slot even when begun ahead
+  for (int i = 0; i < 60; ++i) frame(3ms);
+  const auto lost = ventureMockXrSlotsLost() - before;
+  MESSAGE("slots lost by one late frame and the 60 light ones after it: " << lost);
+  CHECK(lost >= 1);
+  CHECK(lost <= 4);  // it repeated for as long as the frames stayed light: about 30
+  REQUIRE(xg::xrDestroySession(session) == XR_SUCCESS);
   REQUIRE(xg::xrDestroyInstance(instance) == XR_SUCCESS);
   venture::xr::install_xr_images(nullptr);
 }
