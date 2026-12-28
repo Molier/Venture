@@ -595,6 +595,7 @@ bool decommit(GuestAddr address, std::uint64_t size) {
 bool discard(GuestAddr address, std::uint64_t size, std::uint32_t prot) {
   return decommit(address, size) && (!prot || commit(address, size, prot));
 }
+void gather_huge_pages(std::uint64_t) {}
 bool protect(GuestAddr address, std::uint64_t size, std::uint32_t prot) {
   const auto direct = [prot](GuestAddr a, GuestAddr b) {
     DWORD previous;

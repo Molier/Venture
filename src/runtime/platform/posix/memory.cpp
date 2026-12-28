@@ -357,6 +357,17 @@ bool decommit(GuestAddr address, std::uint64_t size) {
 bool discard(GuestAddr address, std::uint64_t size, std::uint32_t) {
   return madvise(g2h(address), size, MADV_DONTNEED) == 0;
 }
+void gather_huge_pages(std::uint64_t size) {
+#if defined(MADV_HUGEPAGE) && defined(MADV_POPULATE_WRITE)
+  constexpr std::uint64_t huge = 2u << 20;  // the range is not aligned: one page more
+  auto* p = mmap(nullptr, size + huge, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (p == MAP_FAILED) return;
+  if (madvise(p, size + huge, MADV_HUGEPAGE) == 0) madvise(p, size + huge, MADV_POPULATE_WRITE);
+  munmap(p, size + huge);
+#else
+  (void)size;
+#endif
+}
 bool protect(GuestAddr address, std::uint64_t size, std::uint32_t prot) { return mprotect(g2h(address), size, protection(prot)) == 0; }
 int map_shared_file(int fd, std::uint64_t offset, std::uint64_t size, std::uint32_t prot, FileMapping& out, GuestAddr at) {
   auto* view = mmap(at ? g2h(at) : nullptr, size, protection(prot), MAP_SHARED | (at ? MAP_FIXED : 0), fd,

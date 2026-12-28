@@ -16,6 +16,10 @@ bool decommit(GuestAddr address, std::uint64_t size);
 // Drops the pages of a committed private anonymous range; the next access reads zeros and keeps `prot`.
 bool discard(GuestAddr address, std::uint64_t size, std::uint32_t prot);
 bool protect(GuestAddr address, std::uint64_t size, std::uint32_t prot);
+// Linux: has the kernel gather `size` bytes of free 2 MiB pages, moving other
+// memory aside where it must, for an allocation that follows at once. Without
+// it a graphics driver does that work under its own locks. Elsewhere nothing.
+void gather_huge_pages(std::uint64_t size);
 // Overcommit: the range's pages take `prot` but are committed on first touch,
 // as Linux backs an anonymous mapping, for a mapping the host's commit limit
 // refuses whole (Windows). commit/protect/decommit keep the range lazy;

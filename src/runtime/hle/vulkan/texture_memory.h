@@ -7,6 +7,11 @@ namespace venture::vulkan {
 // Owns a private decoded-image suballocation, retired after preceding GPU work.
 VkResult bind_decoded_image(VkDevice device, VkImage image, std::shared_ptr<void>& allocation);
 void release_texture_allocator(VkDevice device);
+// vkAllocateMemory for the game and the pools: `driver`, or a block of system
+// memory allocated ahead (VENTURE_VULKAN_MEMORY_AHEAD=<MiB per block size>).
+void prepare_memory_reserve(VkDevice device);
+VkResult allocate_device_memory(PFN_vkAllocateMemory driver, VkDevice device, const VkMemoryAllocateInfo& info,
+                                const VkAllocationCallbacks* callbacks, VkDeviceMemory* out);
 // Whether any texture allocation was refused after relief (create_image then
 // stores new textures compressed where it can).
 bool texture_memory_refused();
