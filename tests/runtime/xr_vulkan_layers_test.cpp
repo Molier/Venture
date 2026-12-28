@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace venture::xr;
 
@@ -185,3 +187,34 @@ TEST_CASE("Leaving out host-added Vulkan layers rewrites the create info's layer
   CHECK(empty.enabledLayerCount == 0);
   CHECK(empty.ppEnabledLayerNames == nullptr);
 }
+
+#ifndef _WIN32
+TEST_CASE("Mesa's submit thread is requested only when the switch is 1") {
+  std::map<std::string, std::string, std::less<>> environment;
+  std::vector<std::pair<std::string, std::string>> set_calls;
+  const auto getenv = [&](const char* name) -> const char* {
+    const auto it = environment.find(name);
+    return it == environment.end() ? nullptr : it->second.c_str();
+  };
+  const auto set = [&](const char* name, const char* value) {
+    set_calls.emplace_back(name, value);
+    return true;
+  };
+  CHECK_FALSE(venture::xr::request_driver_submit_thread(getenv, set));
+  for (const char* value : {"", "0", "true"}) {
+    environment["VENTURE_VULKAN_SUBMIT_THREAD"] = value;
+    CHECK_FALSE(venture::xr::request_driver_submit_thread(getenv, set));
+  }
+  environment["VENTURE_VULKAN_SUBMIT_THREAD"] = "1";
+  for (const char* value : {"", "0", "1"}) {  // the player's own value for the driver
+    environment["MESA_VK_ENABLE_SUBMIT_THREAD"] = value;
+    CHECK_FALSE(venture::xr::request_driver_submit_thread(getenv, set));
+  }
+  CHECK(set_calls.empty());
+  environment.erase("MESA_VK_ENABLE_SUBMIT_THREAD");
+  CHECK(venture::xr::request_driver_submit_thread(getenv, set));
+  REQUIRE(set_calls.size() == 1);
+  CHECK(set_calls[0] == std::pair<std::string, std::string>{"MESA_VK_ENABLE_SUBMIT_THREAD", "1"});
+  CHECK_FALSE(venture::xr::request_driver_submit_thread(getenv, [](const char*, const char*) { return false; }));
+}
+#endif

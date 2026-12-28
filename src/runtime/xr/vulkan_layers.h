@@ -64,6 +64,14 @@ HostAddedVulkanLayers leave_out_host_added_vulkan_layers(VkInstanceCreateInfo& i
 // (loader 1.3.234 and later), and logs it. Steam's Fossilize layer is always
 // disabled: it serves only Steam's own titles.
 void configure_vulkan_layers_for_process();
+// VENTURE_VULKAN_SUBMIT_THREAD=1 asks Mesa's drivers to make their kernel submissions
+// on a thread of their own (MESA_VK_ENABLE_SUBMIT_THREAD=1), so a game's render thread
+// does not pay for them, nor for those an OpenXR runtime makes inside its calls. Off by
+// default, Linux only, and a value the player set for Mesa is left alone. Mesa reads the
+// variable when a device is created, so this must run before the first Vulkan device.
+// Returns whether Venture set the variable.
+bool request_driver_submit_thread(const std::function<const char*(const char*)>& getenv,
+                                  const std::function<bool(const char*, const char*)>& set);
 // After the shared device exists: logs the implicit layer libraries the
 // process has loaded, so a report shows what sits between Venture and the driver.
 void log_loaded_vulkan_layers();
