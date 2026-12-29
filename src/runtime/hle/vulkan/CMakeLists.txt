@@ -37,7 +37,7 @@ add_custom_command(OUTPUT ${vk_generated}/vk_commands.inc ${vk_generated}/vk_str
   VERBATIM)
 
 add_library(venture_vulkan STATIC
-  vulkan.cpp multiview.cpp multiview_pipeline.cpp input_attachments.cpp callbacks.cpp chain.cpp hardware_buffer.cpp sync_fd.cpp timing.cpp window_readback.cpp wsi.cpp address_log.cpp breadcrumbs.cpp fault_markers.cpp shader.cpp full_rate_image.cpp
+  vulkan.cpp multiview.cpp multiview_pipeline.cpp input_attachments.cpp callbacks.cpp chain.cpp hardware_buffer.cpp sync_fd.cpp timing.cpp window_readback.cpp wsi.cpp address_log.cpp breadcrumbs.cpp fault_markers.cpp shader.cpp eye_mirror.cpp full_rate_image.cpp
   ${vk_generated}/vk_commands.inc ${vk_generated}/vk_structs.inc ${vk_generated}/vk_members.inc
   ${vk_generated}/vk_borrow_traits.inc ${vk_generated}/vk_borrow_members.inc
   ${vk_generated}/vk_plain_members.inc ${vk_generated}/vk_plain_borrow.inc ${vk_generated}/vk_density_structures.inc)

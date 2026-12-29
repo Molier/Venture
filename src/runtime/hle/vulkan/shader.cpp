@@ -9,10 +9,12 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "eye_mirror.h"
 #include "internal.h"
 #include "common/log.h"
 #include "core/pipeline_stats.h"
 #include "core/wait.h"
+#include "xr/display_memory.h"
 
 namespace venture::vulkan {
 // Choose zero for undefined numeric reads. An uninitialized loop counter can
@@ -298,6 +300,17 @@ VkResult VKAPI_CALL create_shader(VkDevice d,
       log::warn("vulkan", "Guest shaders declare storage-image formats that the host would follow from the bound "
                 "view, but this device lacks shaderStorageImageRead/WriteWithoutFormat: they stay as declared, and "
                 "views of another format give undefined results");
+    }
+    // Settled once: angles first learned while the game runs (the first start
+    // with a headset) would move only the shaders loaded after that.
+    static const auto shift = straight_ahead_shift(xr::remembered_eye_fov());
+    if (auto aligned = align_mirrored_positions(input, shift); !aligned.empty()) {
+      static std::once_flag logged;
+      std::call_once(logged, [] {
+        log::info("vulkan", "Screen positions mirrored between the eyes move by {:.4f} and {:.4f} of the image width "
+                  "to this headset's straight ahead (VENTURE_VULKAN_ALIGN_MIRRORED=0 leaves them)", shift[0], shift[1]);
+      });
+      code = std::move(aligned);
     }
     if (code.empty()) return next(d, info, allocator, out);
     auto copy = *info;
